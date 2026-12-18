@@ -26,7 +26,7 @@ struct RenderJob {
 }
 
 #[inline]
-fn compute_image_rows(term_rows: u16, reserve_bottom_row: bool) -> u16 {
+pub(crate) fn compute_image_rows(term_rows: u16, reserve_bottom_row: bool) -> u16 {
     if reserve_bottom_row {
         term_rows.saturating_sub(1).max(1)
     } else {
