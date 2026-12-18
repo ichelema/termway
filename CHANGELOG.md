@@ -5,6 +5,11 @@ All notable changes to **termway** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **Cell Size Re-Query After SIGWINCH (Font Changes)**: After a font change in the host terminal (e.g. Ctrl+Shift+= in kitty) termway kept the old cell size, so the frame no longer matched the cell grid and the terminal scaled every `--transparent` tile on its own (seams between tiles, mostly inside Zellij). On SIGWINCH termway now applies the new grid with the current cell, sends `\x1b[16t` again (not `\x1b[14t`, which reports the whole host window inside Zellij) between two frames under the stdout lock, and applies the reported cell to the frame, the damage tracker and the tile grid. One query at a time: SIGWINCHs that arrive while a cell reply is awaited (startup included, up to 5 s) are merged into one re-query sent on the reply or the timeout; after a resize only the cell reply is accepted, and the first one closes the window. A cell forced with `--cell-size`, `TERMWAY_CELL_SIZE` or `config.toml` is never re-queried nor replaced. With `--virtual-size` the reserved bottom row now follows the backend's rule, so a smaller font no longer breaks the cell alignment. Known limit: a font change that keeps the same rows and columns sends no SIGWINCH and is applied on the next resize. Covered by [`tests/unit_terminal.rs`](tests/unit_terminal.rs) and [`tests/unit_pipeline.rs`](tests/unit_pipeline.rs).
+
 ## [0.31.0] - 2026-12-16
 
 ### Added
