@@ -40,6 +40,7 @@ OPTIONS:
                               for a nested compositor such as sway)
     --transparent             Pass window alpha to Kitty so the terminal background shows through
                               (Kitty only; disables partial overlays and JPEG)
+    --no-transparent          Disable transparent mode (override transparent = true in config.toml)
     --no-polkit               Disable automatic startup of Polkit authentication agent
     --hud                     Enable real-time performance HUD indicator
     --adaptive                Enable adaptive fps / JPEG quality / partial-overlay control
@@ -111,10 +112,16 @@ fn print_capability_report(resolved: &ResolvedConfig) -> Result<()> {
     };
 
     let placement_id = if proto == GraphicsProtocol::Kitty {
-        if query_kitty_placement_id() {
-            "p=1"
-        } else {
-            "Omitted (WezTerm)"
+        match resolved.config.kitty_placement_id {
+            Some(true) => "p=1 (forced)",
+            Some(false) => "Omitted (forced)",
+            None => {
+                if query_kitty_placement_id() {
+                    "p=1"
+                } else {
+                    "Omitted (WezTerm)"
+                }
+            }
         }
     } else {
         "N/A (Sixel)"
@@ -431,6 +438,8 @@ fn main() -> Result<()> {
             cli.enable_wm = Some(false);
         } else if arg == "--transparent" {
             cli.transparent = Some(true);
+        } else if arg == "--no-transparent" {
+            cli.transparent = Some(false);
         } else if arg == "--no-polkit" {
             cli.no_polkit = Some(true);
         } else if arg == "--no-splash" {

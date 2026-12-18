@@ -5,10 +5,37 @@ All notable changes to **termway** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.31.0] - 2026-12-16
 
 ### Added
-- **Transparent Window Backgrounds (`--transparent`)**: Opt-in mode that clears the desktop to alpha 0 and converts Pixman's premultiplied buffer to straight RGBA in place (no hot-path allocation), so window alpha (e.g. GTK themes with `background-color: rgba(...)`) reaches Kitty and the terminal's own background shows through; server-side decorations, indicators, and the splash stay opaque. Kitty only: partial overlays and JPEG (`f=101`) are disabled. Over the PTY (zlib `o=z` or `--no-compress`) a frame aligned to the cell grid is sent as a fixed grid of 16x4-cell tiles with image ids `16+n`, each one replacing itself, so a change resends only the tiles it touches and no image ever lies over another ([ADR-0010](docs/adr/0010-transparent-mode-cell-aligned-tiles.md)); SHM transfers and frames not aligned to the cell grid resend the full `f=32` frame. Ignored with a warning on stderr under Sixel. Configurable via `transparent` in `config.toml` (precedence CLI > file > default `false`, reported by `--query`); output without the flag is unchanged ([ADR-0009](docs/adr/0009-transparent-mode-straight-alpha.md)); covered by [`tests/unit_compositor.rs`](tests/unit_compositor.rs), [`tests/unit_config.rs`](tests/unit_config.rs), [`tests/unit_kitty_partial_overlays.rs`](tests/unit_kitty_partial_overlays.rs), and [`tests/unit_pipeline.rs`](tests/unit_pipeline.rs).
+- **Transparent Window Backgrounds (`--transparent` / `--no-transparent`)**: Opt-in mode that clears the desktop to alpha 0 and converts Pixman's premultiplied buffer to straight RGBA in place (no hot-path allocation), so window alpha (e.g. GTK themes with `background-color: rgba(...)`) reaches Kitty and the terminal's own background shows through; server-side decorations, indicators, and the splash stay opaque. Kitty only: partial overlays and JPEG (`f=101`) are disabled. Over the PTY (zlib `o=z` or `--no-compress`) a frame aligned to the cell grid is sent as a fixed grid of 16x4-cell tiles with image ids `16+n`, each one replacing itself, so a change resends only the tiles it touches and no image ever lies over another ([ADR-0010](docs/adr/0010-transparent-mode-cell-aligned-tiles.md)); SHM transfers and frames not aligned to the cell grid resend the full `f=32` frame. Ignored with a warning on stderr under Sixel. Configurable via `--transparent` / `--no-transparent` and `transparent` in `config.toml` (precedence CLI > file > default `false`, reported by `--query`); output without the flag is unchanged ([ADR-0009](docs/adr/0009-transparent-mode-straight-alpha.md)); covered by [`tests/unit_compositor.rs`](tests/unit_compositor.rs), [`tests/unit_config.rs`](tests/unit_config.rs), [`tests/unit_kitty_partial_overlays.rs`](tests/unit_kitty_partial_overlays.rs), and [`tests/unit_pipeline.rs`](tests/unit_pipeline.rs).
+- **Phase 42 (`kitty_placement_id` Config Support, G-18)**: Added `kitty_placement_id = "auto" | true | false` under `[protocol]` in [`src/config.rs`](src/config.rs) (precedence `TERMWAY_KITTY_PLACEMENT_ID > config.toml > auto`, wired into `TermwayCompositor` and `--query`), updated [`docs/guides/usage.md`](docs/guides/usage.md), and omitted `TERMWAY_SCALE` per [ADR-0008 §2.4](docs/adr/0008-config-file-precedence.md).
+
+### Fixed
+- **Perfetto Thread Track Separation & Damage Pixels**: Changed `ThreadRole::tid()` in [`src/trace/event.rs`](src/trace/event.rs) to 1-based IDs (`Main=1`, `AsyncRender=2`, `AsyncWrite=3`) so Perfetto UI no longer collides `tid=0` tracks with `pid=1`, and recorded actual `damaged_px` totals in `EventId::DamageScan` traces.
+- **Phase 42 (Container XWayland Auto-Setup, Snap ELF Fast-Reject, RFC 1952 `.gz` Trace & X11 Fallback)**:
+  - **G-15**: [`ensure_x11_unix_dir_at`](src/session/mod.rs) / `check_x11_unix_writability` now automatically creates `/tmp/.X11-unix` with sticky `0o1777` permissions when `/tmp` is writable, enabling XWayland out-of-the-box in bare Docker containers.
+  - **G-16**: [`is_snap_command`](src/session/mod.rs) now checks regular files only, skips `\x7fELF` binaries immediately, and bounds wrapper inspection to the first 4 KiB instead of reading entire binaries with `read_to_string`.
+  - **G-17**: Added [`compress_gzip_rfc1952`](src/trace/writer.rs) (`miniz_oxide` raw DEFLATE + 10-byte RFC 1952 header + IEEE CRC-32 + ISIZE trailer) so `.gz` trace files written under `--no-default-features` are valid GZIP streams.
+  - **G-19**: Documented the out-of-bounds `current_hash = 0` sentinel fallback in [`src/display/damage.rs`](src/display/damage.rs) and tightened [`TermwayState::surface_for_x11`](src/compositor/state.rs) so multi-window X11 sessions do not heuristically cross-bind unassociated Wayland surfaces.
+
+### Changed
+- Bumped version to `0.31.0` and verified all 238 active tests (+ 1 ignored benchmark) across 20 Rust test suites.
+
+## [0.30.0] - 2026-12-15
+
+### Fixed
+- **Phase 40 (PTY Output / Shutdown Hardening & D-Bus Setup Timeout)**:
+  - Bounded consecutive `EAGAIN` `poll` stalls in [`src/backend/vectored.rs`](src/backend/vectored.rs) (`writev_all_cancellable`, 5s default no-progress ceiling) with stack `iovec` fast path and cancellation hook wired to `EXIT_REQUESTED` / `TerminalBackend::cancel_writes` so `Drop::join()` cannot hang forever when a PTY is clogged.
+  - Added `BackendMetrics::write_errors` accounting and rate-limited error logging in [`src/backend/terminal.rs`](src/backend/terminal.rs), skipping unnecessary `stdout.lock()` when `output_fd != STDOUT_FILENO`.
+  - Applied `SO_RCVTIMEO` / `SO_SNDTIMEO` (3s setup ceiling) and call deadlines to blocking D-Bus setup calls in [`src/session/secret_bridge.rs`](src/session/secret_bridge.rs) while clearing timeouts in `into_relay()` so idle relay threads remain unaffected.
+- **Phase 41 (Terminal Input/Response Parser Hardening & RAII Probe Integration)**:
+  - Updated [`KeyboardParser`](src/protocol/keyboard.rs) to consume invalid UTF-8 bytes and interrupted/malformed CSI prefixes immediately instead of stalling short buffers, and ignored parameterized CSI `'c'` responses so stray DA replies cannot trigger `ShiftRight`.
+  - Replaced loose substring scanning in `process_terminal_input` with strict byte-level `find_terminal_size_response` syntax/range validation gated to the 5s startup query window (`\x1b[16t`/`\x1b[14t`).
+  - Unified raw-mode terminal probing under RAII `ProbeTermGuard` (and `ProbeShmGuard`) in [`src/terminal/query.rs`](src/terminal/query.rs), and integrated `XTVERSION` (`CSI > 0 q`) into `query_graphics_protocol_via_da` with `CACHED_XTVERSION` reuse so SSH sessions from Kitty/WezTerm/Ghostty/Noctty automatically trust Kitty graphics without falling back to Sixel while preserving VS Code/xterm.js Sixel fallback.
+
+### Changed
+- Bumped version to `0.30.0` and verified all 207 active tests (+ 1 ignored benchmark) across 20 Rust test suites.
 
 ## [0.29.1] - 2026-12-13
 

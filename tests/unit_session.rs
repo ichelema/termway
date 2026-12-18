@@ -41,12 +41,82 @@ fn test_check_x11_unix_writability() {
 }
 
 #[test]
+fn test_ensure_x11_unix_dir_creates_sticky_dir_and_rejects_readonly() {
+    use std::os::unix::fs::PermissionsExt;
+    use termway::error::TermwayError;
+    use termway::session::ensure_x11_unix_dir_at;
+
+    let tmp_root = tempfile::tempdir().unwrap();
+    let x11_dir = tmp_root.path().join(".X11-unix");
+    assert!(!x11_dir.exists());
+
+    // Auto-creates .X11-unix with 0o1777 (ignoring umask)
+    ensure_x11_unix_dir_at(tmp_root.path()).unwrap();
+    assert!(x11_dir.is_dir());
+    let mode = std::fs::metadata(&x11_dir).unwrap().permissions().mode() & 0o7777;
+    assert_eq!(mode, 0o1777);
+
+    // Idempotent when .X11-unix already exists
+    ensure_x11_unix_dir_at(tmp_root.path()).unwrap();
+
+    // Non-root: read-only parent without .X11-unix must return X11SocketDirNotWritable
+    if unsafe { libc::geteuid() } != 0 {
+        let ro_parent = tmp_root.path().join("ro");
+        std::fs::create_dir(&ro_parent).unwrap();
+        std::fs::set_permissions(&ro_parent, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+        let err = ensure_x11_unix_dir_at(&ro_parent).unwrap_err();
+        assert!(matches!(err, TermwayError::X11SocketDirNotWritable(_)));
+
+        // Restore write permission so tempdir cleans up cleanly
+        std::fs::set_permissions(&ro_parent, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+#[test]
 fn test_snap_command_detection() {
     use termway::session::is_snap_command;
     assert!(is_snap_command("snap"));
     assert!(is_snap_command("/snap/bin/firefox"));
     assert!(is_snap_command("xdg-open"));
     assert!(!is_snap_command("nonexistent_binary_termway_xyz_123"));
+}
+
+#[test]
+fn test_is_snap_command_skips_elf_and_reads_script_prefix() {
+    use termway::session::is_snap_command;
+
+    let tmp_root = tempfile::tempdir().unwrap();
+
+    // 1. Fake ELF binary with "snap run" past 4 KiB -> must be rejected via ELF header fast-path
+    let elf_path = tmp_root.path().join("fake_elf_bin");
+    let mut elf_bytes = Vec::from(&b"\x7fELF"[..]);
+    elf_bytes.resize(8192, 0u8);
+    elf_bytes.extend_from_slice(b"snap run foo");
+    std::fs::write(&elf_path, &elf_bytes).unwrap();
+    assert!(!is_snap_command(elf_path.to_str().unwrap()));
+
+    // 2. Shell wrapper referencing /usr/bin/snap run -> detected
+    let wrapper_path = tmp_root.path().join("snap_wrapper");
+    std::fs::write(
+        &wrapper_path,
+        "#!/bin/sh\nexec /usr/bin/snap run demo \"$@\"\n",
+    )
+    .unwrap();
+    assert!(is_snap_command(wrapper_path.to_str().unwrap()));
+
+    // 3. Large script with "snap run" beyond 4 KiB -> bounded read ignores tail
+    let big_script = tmp_root.path().join("big_non_snap_script");
+    let mut script_bytes = Vec::from(&b"#!/bin/sh\n"[..]);
+    script_bytes.resize(5000, b'#');
+    script_bytes.extend_from_slice(b"\n# snap run ignored_past_4k\n");
+    std::fs::write(&big_script, &script_bytes).unwrap();
+    assert!(!is_snap_command(big_script.to_str().unwrap()));
+
+    // 4. Normal script -> false
+    let regular_script = tmp_root.path().join("regular_script");
+    std::fs::write(&regular_script, "#!/bin/sh\necho hello\n").unwrap();
+    assert!(!is_snap_command(regular_script.to_str().unwrap()));
 }
 
 #[test]

@@ -193,7 +193,7 @@ The compiled binary will be placed at `target/aarch64-unknown-linux-gnu/release/
 ### Distribution Packages & musl Static Build
 
 - **Static `x86_64-unknown-linux-musl` Binary**: Build a self-contained musl binary with Alpine `pixman-static` + `libxkbcommon-static` via `./scripts/build_musl_static.sh` (see [`packaging/musl/Dockerfile`](packaging/musl/Dockerfile)).
-- **Debian / Ubuntu (`.deb`)**: Generate `.deb` packages via `./scripts/package_deb.sh target/release/termway v0.29.1 amd64 dist/` (also published in GitHub Releases).
+- **Debian / Ubuntu (`.deb`)**: Generate `.deb` packages via `./scripts/package_deb.sh target/release/termway v0.31.0 amd64 dist/` (also published in GitHub Releases).
 - **Fedora / RHEL (`.rpm`) & Arch Linux (AUR)**: RPM spec and Arch `PKGBUILD` live in [`packaging/rpm/termway.spec`](packaging/rpm/termway.spec) and [`packaging/aur/PKGBUILD`](packaging/aur/PKGBUILD) (see [`packaging/README.md`](packaging/README.md)).
 
 ---
@@ -401,7 +401,7 @@ TERMWAY_TRACE_FILE=/tmp/termway_trace.json.gz \
 | `--no-host-keyring` | - | Disable forwarding of host `org.freedesktop.secrets` keyring into the isolated D-Bus session (also `TERMWAY_NO_HOST_KEYRING=1`) | Enabled (allow-listed) |
 | `--no-osc52` | - | Disable OSC 52 host clipboard synchronization (also `TERMWAY_NO_OSC52=1`) | Enabled |
 | `--no-wm` | - | Disable built-in window manager (no decorations or taskbar; maximizes clients cleanly for nested compositors such as `sway`, and uses full terminal rows in Kitty mode) | Enabled |
-| `--transparent` | - | Pass window alpha through to Kitty so the terminal background shows where windows are transparent (e.g. GTK themes with `background-color: rgba(...)`). Kitty only: disables partial overlays and JPEG; over the PTY only the 16x4-cell tiles a change touches are resent, while SHM transfers and frames not aligned to the cell grid resend the full frame; ignored with Sixel | Disabled |
+| `--transparent` / `--no-transparent` | - | Pass window alpha through to Kitty so the terminal background shows where windows are transparent (e.g. GTK themes with `background-color: rgba(...)`). Kitty only: disables partial overlays and JPEG; over the PTY only the 16x4-cell tiles a change touches are resent, while SHM transfers and frames not aligned to the cell grid resend the full frame; ignored with Sixel | Disabled |
 | `--no-polkit` | - | Disable automatic startup of the Polkit authentication agent (also `TERMWAY_NO_POLKIT=1`) | Enabled |
 | `--cell-size` | `<WxH>` | Specify font cell dimensions in pixels (e.g. `10x22`) | Auto-detected via SGR 14t |
 | `--width` | `<PIXELS>` | Virtual display resolution width (`320..=7680`) | Auto-calculated from terminal |
@@ -448,7 +448,7 @@ command = "mount -o remount,rw /tmp/.X11-unix"
 
 ## Running Tests
 
-`termway` comes with a comprehensive test suite (unit, integration, benchmark, and end-to-end tests: 225 tests total, plus 1 ignored encoder benchmark):
+`termway` comes with a comprehensive test suite (unit, integration, benchmark, and end-to-end tests: 238 tests total, plus 1 ignored encoder benchmark):
 
 ```bash
 cargo test --release

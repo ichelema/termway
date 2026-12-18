@@ -404,6 +404,35 @@ fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
+fn file_looks_like_snap_wrapper(path: &std::path::Path) -> bool {
+    use std::io::Read;
+
+    if !path.is_file() {
+        return false;
+    }
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+
+    let mut buf = [0u8; 4096];
+    let mut total = 0usize;
+    while total < buf.len() {
+        match file.read(&mut buf[total..]) {
+            Ok(0) => break,
+            Ok(n) => total += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+
+    if total == 0 || buf[..total].starts_with(b"\x7fELF") {
+        return false;
+    }
+
+    let head = String::from_utf8_lossy(&buf[..total]);
+    head.contains("snap run") || head.contains("/usr/bin/snap") || head.contains("/snap/bin/")
+}
+
 /// Check if a command is packaged as an Ubuntu/Linux Snap application.
 /// Snap applications are strictly confined by `snap-confine` and require access to the
 /// host's `systemd --user` session bus (`/run/user/<uid>/bus`) to register transient cgroup scopes.
@@ -432,6 +461,9 @@ pub fn is_snap_command(cmd_name: &str) -> bool {
     let path_env = std::env::var("PATH").unwrap_or_default();
     let mut check_paths = vec![std::path::PathBuf::from(cmd_name)];
     for dir in path_env.split(':') {
+        if dir.is_empty() {
+            continue;
+        }
         check_paths.push(std::path::Path::new(dir).join(cmd_name));
     }
 
@@ -446,13 +478,8 @@ pub fn is_snap_command(cmd_name: &str) -> bool {
                     return true;
                 }
             }
-            if let Ok(content) = std::fs::read_to_string(&full_path) {
-                if content.contains("snap run")
-                    || content.contains("/usr/bin/snap")
-                    || content.contains("/snap/bin/")
-                {
-                    return true;
-                }
+            if file_looks_like_snap_wrapper(&full_path) {
+                return true;
             }
         }
     }
@@ -738,33 +765,74 @@ impl Default for SessionManager {
     }
 }
 
-/// Verifies that /tmp/.X11-unix (or /tmp if the directory does not exist) is writable.
-/// This prevents X11/XWayland servers and clients from failing or escaping to host displays.
-pub fn check_x11_unix_writability() -> Result<()> {
-    let x11_dir = std::path::Path::new("/tmp/.X11-unix");
-    if x11_dir.exists() {
+/// Ensures `<parent_tmp>/.X11-unix` exists (creating it with `0o1777` if missing and
+/// `parent_tmp` is writable) and verifies it is writable.
+/// This prevents X11/XWayland servers and clients from failing in bare containers or
+/// falling back to host displays.
+pub fn ensure_x11_unix_dir_at(parent_tmp: &std::path::Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let x11_dir = parent_tmp.join(".X11-unix");
+    if !x11_dir.exists() {
         if let Err(e) = tempfile::Builder::new()
             .prefix(".termway_test_")
-            .tempfile_in(x11_dir)
+            .tempfile_in(parent_tmp)
         {
             return Err(TermwayError::X11SocketDirNotWritable(format!(
-                "Cannot write to /tmp/.X11-unix ({}). X11/XWayland will not work.\n\
-                 On WSL2, remount it as writable via: sudo mount -o remount,rw /tmp/.X11-unix",
-                e
-            )));
-        }
-    } else {
-        let tmp_dir = std::path::Path::new("/tmp");
-        if let Err(e) = tempfile::Builder::new()
-            .prefix(".termway_test_")
-            .tempfile_in(tmp_dir)
-        {
-            return Err(TermwayError::X11SocketDirNotWritable(format!(
-                "Cannot write to /tmp ({}). X11/XWayland will not work: {}",
+                "Cannot write to {} ({}). X11/XWayland will not work: {}",
+                parent_tmp.display(),
                 e.kind(),
                 e
             )));
         }
+
+        let created_by_us = match std::fs::create_dir(&x11_dir) {
+            Ok(()) => true,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => false,
+            Err(e) => {
+                return Err(TermwayError::X11SocketDirNotWritable(format!(
+                    "Cannot create {} ({}). X11/XWayland will not work.",
+                    x11_dir.display(),
+                    e
+                )));
+            }
+        };
+
+        if created_by_us {
+            if let Err(e) =
+                std::fs::set_permissions(&x11_dir, std::fs::Permissions::from_mode(0o1777))
+            {
+                return Err(TermwayError::X11SocketDirNotWritable(format!(
+                    "Cannot set 0o1777 permissions on {} ({}). X11/XWayland will not work.",
+                    x11_dir.display(),
+                    e
+                )));
+            }
+        }
     }
+
+    if let Err(e) = tempfile::Builder::new()
+        .prefix(".termway_test_")
+        .tempfile_in(&x11_dir)
+    {
+        let hint = if parent_tmp == std::path::Path::new("/tmp") {
+            "\nOn WSL2, remount it as writable via: sudo mount -o remount,rw /tmp/.X11-unix"
+        } else {
+            ""
+        };
+        return Err(TermwayError::X11SocketDirNotWritable(format!(
+            "Cannot write to {} ({}). X11/XWayland will not work.{}",
+            x11_dir.display(),
+            e,
+            hint
+        )));
+    }
+
     Ok(())
+}
+
+/// Verifies that /tmp/.X11-unix exists (auto-creating it with 0o1777 if missing) and is writable.
+/// This prevents X11/XWayland servers and clients from failing or escaping to host displays.
+pub fn check_x11_unix_writability() -> Result<()> {
+    ensure_x11_unix_dir_at(std::path::Path::new("/tmp"))
 }
