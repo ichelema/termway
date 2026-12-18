@@ -36,7 +36,7 @@ use smithay::reexports::{
 use crate::backend::TerminalBackend;
 use crate::error::{Result, TermwayError};
 use crate::protocol::{KeyCode, KeyboardParser, SgrMouseParser};
-use crate::terminal::{RawModeGuard, TerminalSize};
+use crate::terminal::{CellSizeQuery, RawModeGuard, SizeReplies, TerminalSize};
 
 use self::env::find_xwayland_binary;
 use self::renderer::TermwayRenderer;
@@ -52,6 +52,15 @@ pub const MAX_DISPLAY_WIDTH: u32 = 7680;
 pub const MAX_DISPLAY_HEIGHT: u32 = 4320;
 /// Maximum buffered bytes while waiting for a Bracketed Paste closing sequence (`\x1b[201~`).
 const MAX_PASTE_BUFFER_BYTES: usize = 1024 * 1024;
+
+/// Writes the cell-size query. The write thread holds the same stdout lock for a whole
+/// frame, so the query lands between two frames, never inside a kitty APC.
+fn send_cell_size_query() {
+    use std::io::Write;
+    let mut out = io::stdout().lock();
+    let _ = out.write_all(crate::terminal::CELL_SIZE_QUERY);
+    let _ = out.flush();
+}
 
 #[derive(Debug, Clone)]
 pub struct EngineConfig {
@@ -204,8 +213,7 @@ pub struct TermwayCompositor {
     _xwayland_client: Option<smithay::reexports::wayland_server::Client>,
     session: crate::session::SessionManager,
     no_polkit: bool,
-    cell_size_queried: bool,
-    size_query_deadline: Option<std::time::Instant>,
+    cell_query: CellSizeQuery,
     wrap_dir: Option<tempfile::TempDir>,
     damage_tracker: crate::display::DamageTracker,
     prev_taskbar: Option<String>,
@@ -264,7 +272,7 @@ impl TermwayCompositor {
         crate::trace::init(trace_enabled, input_enabled, buffer_cap);
         let mut term_size =
             TerminalSize::query().unwrap_or_else(|_| TerminalSize::fallback(80, 24));
-        let cell_size_queried = config.cell_size.is_some();
+        let cell_size_forced = config.cell_size.is_some();
         if let Some((cw, ch)) = config.cell_size {
             term_size.cell_width_px = cw;
             term_size.cell_height_px = ch;
@@ -592,12 +600,6 @@ impl TermwayCompositor {
 
         let damage_tracker =
             crate::display::DamageTracker::new(renderer.width(), renderer.height(), 32);
-        let size_query_deadline = if cell_size_queried {
-            None
-        } else {
-            Some(std::time::Instant::now() + std::time::Duration::from_secs(5))
-        };
-
         Ok(Self {
             display,
             listener,
@@ -615,8 +617,7 @@ impl TermwayCompositor {
             x11_display,
             session,
             no_polkit: config.no_polkit || std::env::var("TERMWAY_NO_POLKIT").is_ok(),
-            cell_size_queried,
-            size_query_deadline,
+            cell_query: CellSizeQuery::new(cell_size_forced),
             wrap_dir: wrap_dir_guard,
             term_cols: term_size.cols.max(1),
             term_rows: term_size.rows.max(1),
@@ -651,10 +652,7 @@ impl TermwayCompositor {
     pub fn run(&mut self) -> Result<()> {
         // Raw mode guard ensures terminal is restored upon exit
         let _guard = RawModeGuard::enter_with_options(self.state.pixel_mouse)?;
-        if !self.cell_size_queried {
-            self.size_query_deadline =
-                Some(std::time::Instant::now() + std::time::Duration::from_secs(5));
-        }
+        self.cell_query.open_startup(std::time::Instant::now());
 
         let mut chunk = [0u8; 512];
         let stdin = io::stdin();
@@ -760,16 +758,20 @@ impl TermwayCompositor {
                     0,
                     0,
                 );
-                if let Ok(mut new_size) = TerminalSize::query() {
-                    let old_size = self.backend.term_size();
-                    if self.cell_size_queried {
-                        new_size.cell_width_px = old_size.cell_width_px;
-                        new_size.cell_height_px = old_size.cell_height_px;
-                        new_size.width_px = new_size.cols * old_size.cell_width_px;
-                        new_size.height_px = new_size.rows * old_size.cell_height_px;
+                if let Ok(new_size) = TerminalSize::query() {
+                    self.apply_terminal_size(crate::terminal::size_after_winch(
+                        new_size,
+                        self.backend.term_size(),
+                        self.cell_query.cell_known(),
+                    ));
+                    // A font change keeps the grid only by chance: ask the terminal again.
+                    if self.cell_query.on_winch(std::time::Instant::now()) {
+                        send_cell_size_query();
                     }
-                    self.apply_terminal_size(new_size);
                 }
+            }
+            if self.cell_query.poll(std::time::Instant::now()) {
+                send_cell_size_query();
             }
 
             if let Some(ref err) = self.state.xwayland_error {
@@ -1504,12 +1506,12 @@ impl TermwayCompositor {
                 .min(max_grid_w)
                 .clamp(320, MAX_DISPLAY_WIDTH)) as u16;
         }
-        let avail_rows =
-            if self.state.enable_wm || self.backend.is_sixel() || self.state.is_virtual_panning() {
-                new_size.rows.saturating_sub(1).max(1)
-            } else {
-                new_size.rows.max(1)
-            };
+        // Same rule as the backend's image rows, or the frame stops matching the cell grid.
+        let avail_rows = if self.backend.reserve_bottom_row {
+            new_size.rows.saturating_sub(1).max(1)
+        } else {
+            new_size.rows.max(1)
+        };
         let raw_h = (avail_rows as u32).saturating_mul(new_size.cell_height_px as u32);
         if self.backend.is_sixel() {
             new_size.height_px = ((raw_h / 6 * 6).clamp(240, MAX_DISPLAY_HEIGHT)) as u16;
@@ -1520,10 +1522,13 @@ impl TermwayCompositor {
         let phys_w = new_size.width_px as u32;
         let phys_h = new_size.height_px as u32;
 
+        let old_size = self.backend.term_size();
         if self.term_cols == new_size.cols
             && self.term_rows == new_size.rows
             && self.state.physical_width == phys_w
             && self.state.physical_height == phys_h
+            && old_size.cell_width_px == new_size.cell_width_px
+            && old_size.cell_height_px == new_size.cell_height_px
         {
             return;
         }
@@ -1627,16 +1632,10 @@ impl TermwayCompositor {
             }
 
             // 1. Strictly parse terminal cell/window size responses (\x1b[6;h;wt / \x1b[4;h;wt)
-            //    only during the startup query window.
-            let size_window_active = match self.size_query_deadline {
-                Some(deadline) if std::time::Instant::now() <= deadline => true,
-                Some(_) => {
-                    self.size_query_deadline = None;
-                    false
-                }
-                None => false,
-            };
-            if size_window_active {
+            //    only while a query awaits its reply: the startup window takes both, the
+            //    re-query sent after a SIGWINCH only the cell size.
+            let size_replies = self.cell_query.accepted_replies(std::time::Instant::now());
+            if size_replies != SizeReplies::None {
                 if let Some((resp, start, end)) =
                     crate::terminal::find_terminal_size_response(&self.input_buffer)
                 {
@@ -1649,19 +1648,25 @@ impl TermwayCompositor {
                                 "[termway] Terminal reported cell size: {}x{}px",
                                 w, h
                             ));
-                            self.cell_size_queried = true;
-                            let mut new_size = self.backend.term_size();
-                            new_size.cell_width_px = w;
-                            new_size.cell_height_px = h;
-                            new_size.width_px = new_size
-                                .cols
-                                .saturating_mul(w)
-                                .min(MAX_DISPLAY_WIDTH as u16);
-                            new_size.height_px = new_size
-                                .rows
-                                .saturating_mul(h)
-                                .min(MAX_DISPLAY_HEIGHT as u16);
-                            self.apply_terminal_size(new_size);
+                            let (apply, send_again) =
+                                self.cell_query.on_cell_reply(std::time::Instant::now());
+                            if apply {
+                                let mut new_size = self.backend.term_size();
+                                new_size.cell_width_px = w;
+                                new_size.cell_height_px = h;
+                                new_size.width_px = new_size
+                                    .cols
+                                    .saturating_mul(w)
+                                    .min(MAX_DISPLAY_WIDTH as u16);
+                                new_size.height_px = new_size
+                                    .rows
+                                    .saturating_mul(h)
+                                    .min(MAX_DISPLAY_HEIGHT as u16);
+                                self.apply_terminal_size(new_size);
+                            }
+                            if send_again {
+                                send_cell_size_query();
+                            }
                         }
                         crate::terminal::TerminalSizeResponse::WindowSize {
                             width_px: w,
@@ -1671,7 +1676,9 @@ impl TermwayCompositor {
                                 "[termway] Terminal reported window size: {}x{}px",
                                 w, h
                             ));
-                            if !self.cell_size_queried {
+                            if size_replies == SizeReplies::CellAndWindow
+                                && !self.cell_query.cell_known()
+                            {
                                 let mut new_size = self.backend.term_size();
                                 if let Some(res) = w.checked_div(new_size.cols) {
                                     new_size.cell_width_px = res.clamp(
