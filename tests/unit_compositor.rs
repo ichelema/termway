@@ -3216,3 +3216,140 @@ fn test_next_frame_size_reacts_to_a_cell_change_alone() {
     assert_eq!((after.width_px as u32, after.height_px as u32), physical);
     assert_eq!((after.cell_width_px, after.cell_height_px), (12, 24));
 }
+
+#[test]
+fn test_xauthority_encoding_permissions_and_symlink_rejection() {
+    use std::os::unix::fs::PermissionsExt;
+    use termway::compositor::env::{
+        encode_xauthority_entries, generate_xauth_cookie, write_xauthority_file,
+    };
+
+    let cookie = generate_xauth_cookie().expect("urandom cookie generation should succeed");
+    assert_ne!(cookie, [0u8; 16]);
+
+    let encoded = encode_xauthority_entries(b"testhost", 12, &cookie);
+    // Entry 1: FamilyLocal (256), addr="testhost", disp="12", name="MIT-MAGIC-COOKIE-1", 16B cookie
+    let mut pos = 0usize;
+    let family1 = u16::from_be_bytes([encoded[pos], encoded[pos + 1]]);
+    pos += 2;
+    assert_eq!(family1, 256);
+    let addr1_len = u16::from_be_bytes([encoded[pos], encoded[pos + 1]]) as usize;
+    pos += 2;
+    assert_eq!(&encoded[pos..pos + addr1_len], b"testhost");
+    pos += addr1_len;
+    let disp1_len = u16::from_be_bytes([encoded[pos], encoded[pos + 1]]) as usize;
+    pos += 2;
+    assert_eq!(&encoded[pos..pos + disp1_len], b"12");
+    pos += disp1_len;
+    let name1_len = u16::from_be_bytes([encoded[pos], encoded[pos + 1]]) as usize;
+    pos += 2;
+    assert_eq!(&encoded[pos..pos + name1_len], b"MIT-MAGIC-COOKIE-1");
+    pos += name1_len;
+    let data1_len = u16::from_be_bytes([encoded[pos], encoded[pos + 1]]) as usize;
+    pos += 2;
+    assert_eq!(data1_len, 16);
+    assert_eq!(&encoded[pos..pos + data1_len], &cookie);
+    pos += data1_len;
+
+    // Entry 2: FamilyWild (65535), empty addr, disp="12"
+    let family2 = u16::from_be_bytes([encoded[pos], encoded[pos + 1]]);
+    pos += 2;
+    assert_eq!(family2, 65535);
+    let addr2_len = u16::from_be_bytes([encoded[pos], encoded[pos + 1]]) as usize;
+    pos += 2;
+    assert_eq!(addr2_len, 0);
+    let disp2_len = u16::from_be_bytes([encoded[pos], encoded[pos + 1]]) as usize;
+    pos += 2;
+    assert_eq!(&encoded[pos..pos + disp2_len], b"12");
+
+    // write_xauthority_file creates 0o600 file and rejects symlink targets
+    let tmp = tempfile::tempdir().unwrap();
+    let xauth = tmp.path().join("Xauthority");
+    write_xauthority_file(&xauth, 12, &cookie).unwrap();
+    let mode = std::fs::metadata(&xauth).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+
+    let real_target = tmp.path().join("target");
+    std::fs::write(&real_target, b"keep").unwrap();
+    let link_path = tmp.path().join("Xauthority.link");
+    std::os::unix::fs::symlink(&real_target, &link_path).unwrap();
+    let err = write_xauthority_file(&link_path, 12, &cookie).unwrap_err();
+    assert_eq!(err.raw_os_error(), Some(libc::ELOOP));
+    assert_eq!(std::fs::read(&real_target).unwrap(), b"keep");
+}
+
+#[test]
+fn test_ensure_secure_runtime_dir_rejects_symlink_and_permissive_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    use termway::compositor::env::ensure_secure_runtime_dir_in;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let uid = nix::unistd::getuid().as_raw();
+
+    // 1. Existing valid 0o700 dir is accepted
+    let good = tmp.path().join("good_rt");
+    std::fs::create_dir(&good).unwrap();
+    std::fs::set_permissions(&good, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let chosen = ensure_secure_runtime_dir_in(tmp.path(), Some(good.to_str().unwrap())).unwrap();
+    assert_eq!(chosen, good);
+
+    // 2. Permissive (0o755) existing dir is rejected -> creates secure 0o700 fallback
+    let bad_mode = tmp.path().join("bad_mode");
+    std::fs::create_dir(&bad_mode).unwrap();
+    std::fs::set_permissions(&bad_mode, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let chosen2 =
+        ensure_secure_runtime_dir_in(tmp.path(), Some(bad_mode.to_str().unwrap())).unwrap();
+    assert_ne!(chosen2, bad_mode);
+    let m2 = std::fs::metadata(&chosen2).unwrap().permissions().mode() & 0o777;
+    assert_eq!(m2, 0o700);
+
+    // 3. Symlink existing dir is rejected
+    let link = tmp.path().join("link_rt");
+    std::os::unix::fs::symlink(&good, &link).unwrap();
+    let chosen3 = ensure_secure_runtime_dir_in(tmp.path(), Some(link.to_str().unwrap())).unwrap();
+    assert_ne!(chosen3, link);
+
+    // 4. Pre-planted symlink at predictable fallback path triggers randomized 0o700 tempdir
+    let base2 = tmp.path().join("base2");
+    std::fs::create_dir(&base2).unwrap();
+    let predictable = base2.join(format!("termway-runtime-{}", uid));
+    std::os::unix::fs::symlink(&good, &predictable).unwrap();
+    let chosen4 = ensure_secure_runtime_dir_in(&base2, None).unwrap();
+    assert_ne!(chosen4, predictable);
+    assert!(chosen4.starts_with(&base2));
+    let m4 = std::fs::metadata(&chosen4).unwrap().permissions().mode() & 0o777;
+    assert_eq!(m4, 0o700);
+}
+
+#[test]
+fn test_open_private_write_mode_0600_and_rejects_symlink() {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    use termway::compositor::env::open_private_write;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let target = tmp.path().join("secret.txt");
+    let mut f = open_private_write(&target, false).unwrap();
+    f.write_all(b"private").unwrap();
+    drop(f);
+    assert_eq!(
+        std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+
+    // Existing world-readable file owned by us gets tightened to 0o600
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let mut f2 = open_private_write(&target, true).unwrap();
+    f2.write_all(b"!").unwrap();
+    drop(f2);
+    assert_eq!(
+        std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+
+    // Symlink must be refused with ELOOP
+    let link = tmp.path().join("secret.link");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let err = open_private_write(&link, false).unwrap_err();
+    assert_eq!(err.raw_os_error(), Some(libc::ELOOP));
+}

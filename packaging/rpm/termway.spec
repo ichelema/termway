@@ -1,5 +1,5 @@
 Name:           termway
-Version:        0.31.0
+Version:        0.31.3
 Release:        1%{?dist}
 Summary:        In-terminal Wayland and X11 GUI bridge powered by Smithay
 
@@ -47,6 +47,15 @@ install -Dm0644 README.ja.md %{buildroot}%{_docdir}/%{name}/README.ja.md
 %{_bindir}/termway
 
 %changelog
+* Sat Dec 19 2026 termway developers <noreply@github.com> - 0.31.3-1
+- Restore X11-first Polkit authentication agent under Xauthority protection (fixing gparted/pkexec dialog cancellation on Ubuntu), replace blocking startup sleeps with non-blocking 500ms event-loop dispatch, and match Wayland Polkit windows by client PID (v0.31.3)
+
+* Sat Dec 19 2026 termway developers <noreply@github.com> - 0.31.2-1
+- Route OSC 2/22/52 control sequences through backend queue and harden TerminalBackend shutdown (INV-1/INV-5), enforce --no-host-keyring isolation with secret_bridge allow-list/TTL/oversize drain, and harden --gpu linear dmabuf against SIGBUS with bounded LRU cache and DRM device validation (v0.31.2)
+
+* Sat Dec 19 2026 termway developers <noreply@github.com> - 0.31.1-1
+- Replace Xwayland -ac with per-session Xauthority MIT-MAGIC-COOKIE, fix public safe API UB in framebuffer/damage/JPEG, harden XDG_RUNTIME_DIR and 0600 private default outputs, eliminate multithreaded env mutations, fix TERMWAY_*=0 bool precedence, and update rustix to 1.1.6 (v0.31.1)
+
 * Wed Dec 16 2026 termway developers <noreply@github.com> - 0.31.0-1
 - Add --transparent Kitty background alpha with 16x4 cell-aligned tiled updates, auto-create /tmp/.X11-unix (01777), skip ELF binaries in is_snap_command, emit RFC 1952 GZIP traces without zlib-ng, add kitty_placement_id config, fix Perfetto 1-based tid, and tighten surface_for_x11 fallback (v0.31.0)
 

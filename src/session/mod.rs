@@ -105,6 +105,15 @@ impl PolkitAgent {
         x11_display: Option<&str>,
         dbus_address: Option<&str>,
     ) -> Self {
+        Self::start_with_xauth(wayland_display, x11_display, dbus_address, None)
+    }
+
+    pub fn start_with_xauth(
+        wayland_display: Option<&str>,
+        x11_display: Option<&str>,
+        dbus_address: Option<&str>,
+        xauthority: Option<&std::path::Path>,
+    ) -> Self {
         for &candidate in KNOWN_POLKIT_AGENTS {
             // Check if binary exists or is resolvable
             let is_available = if candidate.starts_with('/') {
@@ -130,6 +139,9 @@ impl PolkitAgent {
             }
             if let Some(xdisp) = x11_display {
                 cmd.env("DISPLAY", xdisp);
+                if let Some(xauth) = xauthority {
+                    cmd.env("XAUTHORITY", xauth);
+                }
             }
             if let Some(dbus) = dbus_address {
                 cmd.env("DBUS_SESSION_BUS_ADDRESS", dbus);
@@ -137,15 +149,14 @@ impl PolkitAgent {
             if let Ok(runtime_dir) = std::env::var("XDG_RUNTIME_DIR") {
                 cmd.env("XDG_RUNTIME_DIR", runtime_dir);
             }
+            // Prefer X11 over Wayland for Polkit agents: Ubuntu's policykit-1-gnome cancels/closes
+            // its authentication dialog immediately under Wayland, and XWayland is now protected by
+            // per-session 0o600 Xauthority MIT-MAGIC-COOKIE-1 auth (no `-ac`).
             cmd.env("GDK_BACKEND", "x11,wayland");
 
             let polkit_log_file = if let Ok(runtime_dir) = std::env::var("XDG_RUNTIME_DIR") {
                 let path = std::path::Path::new(&runtime_dir).join("termway_polkit.log");
-                std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(path)
-                    .ok()
+                crate::compositor::env::open_private_write(&path, true).ok()
             } else {
                 tempfile::Builder::new()
                     .prefix("termway_polkit_")
@@ -179,8 +190,9 @@ impl PolkitAgent {
 
             match cmd.spawn() {
                 Ok(mut child) => {
-                    // Give the agent a moment to initialize and verify it didn't immediately crash
-                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    // Do not sleep here: this runs on the Wayland compositor event-loop thread,
+                    // so blocking freezes `wl_display_roundtrip()` for Wayland-native Polkit agents.
+                    // The caller (`TermwayCompositor::run`) waits non-blockingly while dispatching.
                     if let Ok(Some(status)) = child.try_wait() {
                         crate::compositor::log_line(format!(
                             "[termway] Warning: Polkit agent {} exited immediately with {}",
@@ -241,9 +253,16 @@ fn remove_stale_shim_dirs(base: &std::path::Path) {
             .to_str()
             .and_then(|n| n.strip_prefix(SHIM_DIR_PREFIX))
             .and_then(|p| p.parse::<i32>().ok())
+            .filter(|&p| p > 0)
         else {
             continue;
         };
+        let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            continue;
+        }
         let alive = matches!(
             nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None),
             Ok(()) | Err(nix::errno::Errno::EPERM)
@@ -525,23 +544,32 @@ pub struct SessionManager {
 
 impl SessionManager {
     pub fn new() -> Self {
-        Self::with_options(std::env::var("TERMWAY_NO_HOST_KEYRING").is_err())
+        let no_keyring = std::env::var("TERMWAY_NO_HOST_KEYRING")
+            .map(|v| crate::config::parse_env_bool_flag(&v))
+            .unwrap_or(false);
+        Self::with_options(!no_keyring)
     }
 
     pub fn with_options(enable_host_keyring: bool) -> Self {
-        // 1. Capture host's ambient systemd user session bus if available
+        // 1. Capture host's ambient systemd user session bus only when host keyring/ambient
+        // access is permitted. Under `--no-host-keyring`, omit it completely so neither
+        // LauncherShims nor dbus_address_for_client() can bypass the isolation boundary.
         let uid = nix::unistd::getuid().as_raw();
         let run_user_bus = format!("/run/user/{}/bus", uid);
-        let ambient_dbus_address = std::env::var("DBUS_SESSION_BUS_ADDRESS")
-            .ok()
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                if std::path::Path::new(&run_user_bus).exists() {
-                    Some(format!("unix:path={}", run_user_bus))
-                } else {
-                    None
-                }
-            });
+        let ambient_dbus_address = if enable_host_keyring {
+            std::env::var("DBUS_SESSION_BUS_ADDRESS")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    if std::path::Path::new(&run_user_bus).exists() {
+                        Some(format!("unix:path={}", run_user_bus))
+                    } else {
+                        None
+                    }
+                })
+        } else {
+            None
+        };
 
         // 2. Start an isolated D-Bus session for Termway
         // This ensures single-instance applications (e.g. gnome-terminal) do not attach to an
@@ -567,19 +595,18 @@ impl SessionManager {
         };
         ensure_snap_desktop_data_dir();
 
-        // 4. Relay the host keyring (Secret Service) into the isolated bus so that apps
+        // 4. Import host desktop metadata before spawning any background relay threads,
+        // then relay the host keyring (Secret Service) into the isolated bus so that apps
         // storing credentials through libsecret (VS Code, Chromium) can use the OS keyring.
         let secret_bridge = if enable_host_keyring {
             match (&isolated_dbus, &ambient_dbus_address) {
                 (Some(isolated), Some(ambient)) => {
+                    import_host_current_desktop();
                     match secret_bridge::ServiceBridge::start_secret_service(
                         isolated.address(),
                         ambient,
                     ) {
-                        Ok(bridge) => {
-                            import_host_current_desktop();
-                            Some(bridge)
-                        }
+                        Ok(bridge) => Some(bridge),
                         Err(e) => {
                             crate::compositor::log_line(format!(
                                 "[termway] Notice: Secret Service not bridged ({}).",
@@ -593,7 +620,7 @@ impl SessionManager {
             }
         } else {
             crate::compositor::log_line(
-                "[termway] Host keyring relay disabled by option (--no-host-keyring).",
+                "[termway] Host keyring relay and ambient D-Bus routing disabled by option (--no-host-keyring).",
             );
             None
         };
@@ -679,11 +706,21 @@ impl SessionManager {
     }
 
     pub fn start_polkit(&mut self, wayland_display: Option<&str>, x11_display: Option<&str>) {
+        self.start_polkit_with_xauth(wayland_display, x11_display, None);
+    }
+
+    pub fn start_polkit_with_xauth(
+        &mut self,
+        wayland_display: Option<&str>,
+        x11_display: Option<&str>,
+        xauthority: Option<&std::path::Path>,
+    ) {
         if self.polkit.is_some() {
             return;
         }
         let dbus_addr = self.dbus_address();
-        let agent = PolkitAgent::start(wayland_display, x11_display, dbus_addr);
+        let agent =
+            PolkitAgent::start_with_xauth(wayland_display, x11_display, dbus_addr, xauthority);
         if let Some(name) = agent.agent_name() {
             crate::compositor::log_line(format!(
                 "[termway] Started Polkit Authentication Agent: {}",
@@ -719,12 +756,21 @@ impl SessionManager {
         wayland_display: Option<&str>,
         x11_display: Option<&str>,
     ) {
+        self.update_activation_environment_with_xauth(wayland_display, x11_display, None);
+    }
+
+    pub fn update_activation_environment_with_xauth(
+        &self,
+        wayland_display: Option<&str>,
+        x11_display: Option<&str>,
+        xauthority: Option<&std::path::Path>,
+    ) {
         // Only update the isolated D-Bus session if present.
         // We MUST NOT overwrite the host user session (systemd user bus) with termway's
         // temporary DISPLAY / WAYLAND_DISPLAY, which would break gnome-terminal and other
         // host desktop applications after termway exits.
         if let Some(dbus) = self.isolated_dbus.as_ref().map(|d| d.address()) {
-            Self::run_update_activation_env(dbus, false, wayland_display, x11_display);
+            Self::run_update_activation_env(dbus, false, wayland_display, x11_display, xauthority);
         }
     }
 
@@ -733,6 +779,7 @@ impl SessionManager {
         use_systemd: bool,
         wayland_display: Option<&str>,
         x11_display: Option<&str>,
+        xauthority: Option<&std::path::Path>,
     ) {
         let mut cmd = Command::new("dbus-update-activation-environment");
         if use_systemd {
@@ -746,6 +793,10 @@ impl SessionManager {
         if let Some(xd) = x11_display {
             cmd.env("DISPLAY", xd);
             cmd.arg(format!("DISPLAY={}", xd));
+            if let Some(xauth) = xauthority {
+                cmd.env("XAUTHORITY", xauth);
+                cmd.arg(format!("XAUTHORITY={}", xauth.display()));
+            }
         }
         if let Ok(rt) = std::env::var("XDG_RUNTIME_DIR") {
             cmd.env("XDG_RUNTIME_DIR", &rt);

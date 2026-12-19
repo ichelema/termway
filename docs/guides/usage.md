@@ -56,7 +56,7 @@ termway --cell-size 10x22 -- gvim
 | `--no-compress` | `TERMWAY_NO_COMPRESS=1` | Kitty PTY で無圧縮生 RGBA（`f=32`）転送 | 無効 |
 | — | `TERMWAY_KITTY_PLACEMENT_ID=0\|1` | Kitty 配置 ID（`p=1`）の付与。WezTerm（XTVERSION、応答がなければ `WEZTERM_PANE` / `TERM_PROGRAM` で検出）では省略（[ADR-0002 §8.5](../adr/0002-fixed-image-id-partial-placement.md)） | 自動（WezTerm のみ省略） |
 | `--pixel-mouse` / `--no-pixel-mouse` | — | SGR-Pixels (`1016h`) 1px マウス追従制御 | 自動検出 |
-| `--no-host-keyring` | `TERMWAY_NO_HOST_KEYRING=1` | ホスト Secret Service キーリング中継を無効化 | 有効 |
+| `--no-host-keyring` | `TERMWAY_NO_HOST_KEYRING=1` | ホスト Secret Service キーリング中継およびホスト Ambient D-Bus / Snap ランチャーシムのルーティングを無効化 | 有効 |
 | `--no-osc52` | `TERMWAY_NO_OSC52=1` | OSC 52 クリップボード同期を無効化 | 有効 |
 | `--no-wm` | — | 内蔵 WM（装飾・タスクバー）を無効化し、ネストコンポジタ等向けに全画面表示 | 有効 |
 | `--transparent` / `--no-transparent` | — | ウィンドウのアルファ値を Kitty へ渡し、透明な部分に端末の背景を表示（Kitty のみ。部分オーバーレイと JPEG を無効化。PTY 転送では変化に触れた 16x4 セルのタイルだけを再送し（[ADR-0010](../adr/0010-transparent-mode-cell-aligned-tiles.md)）、SHM 転送またはセルグリッドに整列しないフレームでは全画面 `f=32` を再送。Sixel では無視。[ADR-0009](../adr/0009-transparent-mode-straight-alpha.md)） | 無効 |
@@ -72,7 +72,7 @@ termway --cell-size 10x22 -- gvim
 | `--gpu` / `--no-gpu` | `TERMWAY_GPU=1` | 実験的 EGL/GBM + `zwp_linux_dmabuf_v1` リードバック有効化（オプトイン） | 無効（CPU Pixman） |
 | `--gpu-device <PATH>` | `TERMWAY_GPU_DEVICE` | DRM レンダーノードの明示指定（例: `/dev/dri/renderD128`） | 自動検出 |
 | `--trace` | `TERMWAY_TRACE=1` | Perfetto 互換タイムライントレース有効化 | 無効 |
-| `--trace-file <PATH>` | `TERMWAY_TRACE_FILE` | 出力先（`.gz` 対応） | `/tmp/termway_trace.json` |
+| `--trace-file <PATH>` | `TERMWAY_TRACE_FILE` | 出力先（`.gz` 対応、`0o600` / `O_NOFOLLOW`） | `$XDG_RUNTIME_DIR/termway_trace-<pid>.json` |
 | `--trace-buffer <N>` | `TERMWAY_TRACE_BUFFER` | スレッド毎リング容量（例: `64k`） | `65536` |
 | `--trace-flush-secs <N>` | `TERMWAY_TRACE_FLUSH_SECS` | 連番スナップショット出力間隔（秒） | `0` (無効) |
 | `--trace-no-input` | `TERMWAY_TRACE_NO_INPUT=1` | 入力イベント記録を抑制 | 無効 |
