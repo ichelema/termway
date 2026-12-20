@@ -3207,7 +3207,14 @@ fn test_mouse_dispatch_uses_backend_image_rows_without_panning() {
 
     let requested = grid(80, 24, 10, 20);
 
-    let run = |reserve: bool, renderer_height: u32, row: u16| {
+    // Clicks the last frame row: its centre must land at the centre of that row in the frame.
+    let run = |reserve: bool, image_rows: u16| {
+        let (_null, backend) = null_backend(requested, reserve, false);
+        assert_eq!(backend.image_rows(requested.rows), image_rows);
+        let frame = next_frame_size(&backend, (0, 0), (0, 0), requested).expect("new frame");
+        let renderer_height = frame.height_px as u32;
+        assert_eq!(renderer_height, image_rows as u32 * 20);
+
         let display = Display::<TermwayState>::new().expect("Failed to create Wayland Display");
         let dh = display.handle();
         let mut state = TermwayState::new(&dh, 800, renderer_height, true);
@@ -3216,18 +3223,14 @@ fn test_mouse_dispatch_uses_backend_image_rows_without_panning() {
         assert!(!state.is_virtual_panning());
         state.pixel_mouse = false;
 
-        let (_null, backend) = null_backend(requested, reserve, false);
-        let frame = next_frame_size(&backend, (0, 0), (0, 0), requested).expect("new frame");
-        assert_eq!(frame.height_px as u32, renderer_height);
-        let avail_rows = backend.image_rows(24);
-
+        let row = image_rows;
         let mut child = None;
         dispatch_mouse_event(
             &mut state,
             800,
             renderer_height,
             80,
-            avail_rows,
+            backend.image_rows(requested.rows),
             &MouseEvent {
                 button: MouseButton::None,
                 action: MouseAction::Move,
@@ -3245,13 +3248,9 @@ fn test_mouse_dispatch_uses_backend_image_rows_without_panning() {
         );
     };
 
-    let (_null, reserved) = null_backend(requested, true, false);
-    assert_eq!(reserved.image_rows(24), 23);
-    run(true, 460, 23);
-
-    let (_null, unreserved) = null_backend(requested, false, false);
-    assert_eq!(unreserved.image_rows(24), 24);
-    run(false, 480, 24);
+    // Bottom row reserved: row 23 -> y 450. Not reserved: row 24 -> y 470.
+    run(true, 23);
+    run(false, 24);
 }
 
 /// A font change can keep the grid and the pixel size (here both clamped to the display
