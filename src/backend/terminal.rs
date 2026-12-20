@@ -1543,6 +1543,12 @@ impl TerminalBackend {
         self.term_size
     }
 
+    /// Number of terminal rows the backend draws into a frame, after reserving the bottom row
+    /// when configured.
+    pub fn image_rows(&self, term_rows: u16) -> u16 {
+        compute_image_rows(term_rows, self.reserve_bottom_row)
+    }
+
     pub fn output_fd(&self) -> RawFd {
         self.output_fd
     }
