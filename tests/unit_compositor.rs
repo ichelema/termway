@@ -3153,126 +3153,6 @@ fn test_transparent_render_clears_previous_frame() {
     assert_eq!(alpha_at(pixels, 150, 110), 255); // new title bar (y 97..120)
 }
 
-fn grid(cols: u16, rows: u16, cw: u16, ch: u16) -> TerminalSize {
-    TerminalSize {
-        cols,
-        rows,
-        width_px: cols * cw,
-        height_px: rows * ch,
-        cell_width_px: cw,
-        cell_height_px: ch,
-    }
-}
-
-/// A Kitty or Sixel backend of `size` writing to `/dev/null`. Bind it as `(_null, backend)`:
-/// the backend is dropped first, so the file stays open while its threads stop.
-fn null_backend(
-    size: TerminalSize,
-    reserve_bottom_row: bool,
-    sixel: bool,
-) -> (std::fs::File, TerminalBackend) {
-    let null = std::fs::OpenOptions::new()
-        .write(true)
-        .open("/dev/null")
-        .expect("open /dev/null");
-    let mut backend = TerminalBackend::with_output_fd(size, sixel, false, 75, null.as_raw_fd());
-    backend.reserve_bottom_row = reserve_bottom_row;
-    (null, backend)
-}
-
-/// The frame spans the image rows the backend draws: with the bottom row reserved (WM,
-/// Sixel, `--virtual-size`) the frame stays on the cell grid whether the desktop pans or not.
-#[test]
-fn test_next_frame_size_follows_the_backend_image_rows() {
-    let requested = grid(80, 24, 10, 20);
-    let size = |reserve, sixel| {
-        let (_null, backend) = null_backend(requested, reserve, sixel);
-        // Nothing applied yet: any size is a new frame.
-        let frame = next_frame_size(&backend, (0, 0), (0, 0), requested).expect("new frame");
-        (frame.width_px, frame.height_px)
-    };
-    assert_eq!(size(true, false), (800, 460));
-    assert_eq!(size(false, false), (800, 480));
-    // Sixel also rounds the height down to a multiple of 6.
-    assert_eq!(size(true, true), (800, 456));
-}
-
-/// Cell mouse conversion follows the backend's image rows even when the virtual desktop does
-/// not exceed the viewport: with the bottom row reserved (as with `--virtual-size`) the mouse
-/// must match the frame height, not the full terminal height.
-#[test]
-fn test_mouse_dispatch_uses_backend_image_rows_without_panning() {
-    use termway::compositor::input::dispatch_mouse_event;
-    use termway::protocol::{MouseAction, MouseButton, MouseEvent};
-
-    let requested = grid(80, 24, 10, 20);
-
-    // Clicks the last frame row: its centre must land at the centre of that row in the frame.
-    let run = |reserve: bool, image_rows: u16| {
-        let (_null, backend) = null_backend(requested, reserve, false);
-        assert_eq!(backend.image_rows(requested.rows), image_rows);
-        let frame = next_frame_size(&backend, (0, 0), (0, 0), requested).expect("new frame");
-        let renderer_height = frame.height_px as u32;
-        assert_eq!(renderer_height, image_rows as u32 * 20);
-
-        let display = Display::<TermwayState>::new().expect("Failed to create Wayland Display");
-        let dh = display.handle();
-        let mut state = TermwayState::new(&dh, 800, renderer_height, true);
-        assert_eq!(state.scale, 1.0);
-        state.set_virtual_size(640, 400);
-        assert!(!state.is_virtual_panning());
-        state.pixel_mouse = false;
-
-        let row = image_rows;
-        let mut child = None;
-        dispatch_mouse_event(
-            &mut state,
-            800,
-            renderer_height,
-            80,
-            backend.image_rows(requested.rows),
-            &MouseEvent {
-                button: MouseButton::None,
-                action: MouseAction::Move,
-                col: 1,
-                row,
-                shift: false,
-                meta: false,
-                ctrl: false,
-            },
-            &mut child,
-        );
-        assert_eq!(
-            state.pointer.current_location().y,
-            (row as f64 - 0.5) * 20.0
-        );
-    };
-
-    // Bottom row reserved: row 23 -> y 450. Not reserved: row 24 -> y 470.
-    run(true, 23);
-    run(false, 24);
-}
-
-/// A font change can keep the grid and the pixel size (here both clamped to the display
-/// limits): the cell the backend draws must still differ from the new one, or the tiles keep
-/// the old cell.
-#[test]
-fn test_next_frame_size_reacts_to_a_cell_change_alone() {
-    let applied = grid(1000, 300, 10, 20);
-    let (_null, backend) = null_backend(applied, true, false);
-    let physical = (MAX_DISPLAY_WIDTH, MAX_DISPLAY_HEIGHT);
-    assert_eq!(
-        next_frame_size(&backend, (1000, 300), physical, applied),
-        None,
-        "same grid, pixels and cell"
-    );
-
-    let after = next_frame_size(&backend, (1000, 300), physical, grid(1000, 300, 12, 24))
-        .expect("a cell change alone is a new frame");
-    assert_eq!((after.width_px as u32, after.height_px as u32), physical);
-    assert_eq!((after.cell_width_px, after.cell_height_px), (12, 24));
-}
-
 #[test]
 fn test_xauthority_encoding_permissions_and_symlink_rejection() {
     use std::os::unix::fs::PermissionsExt;
@@ -3408,4 +3288,140 @@ fn test_open_private_write_mode_0600_and_rejects_symlink() {
     std::os::unix::fs::symlink(&target, &link).unwrap();
     let err = open_private_write(&link, false).unwrap_err();
     assert_eq!(err.raw_os_error(), Some(libc::ELOOP));
+}
+
+/// Cell mouse conversion follows the backend's image rows even when the virtual desktop does
+/// not exceed the viewport: with the bottom row reserved (as with `--virtual-size`) the mouse
+/// must match the frame height, not the full terminal height.
+#[test]
+fn test_mouse_dispatch_uses_backend_image_rows_without_panning() {
+    use std::os::fd::AsRawFd;
+    use termway::backend::TerminalBackend;
+    use termway::compositor::input::dispatch_mouse_event;
+    use termway::protocol::{MouseAction, MouseButton, MouseEvent};
+    use termway::terminal::winsize::TerminalSize;
+
+    let size = TerminalSize {
+        cols: 80,
+        rows: 24,
+        width_px: 800,
+        height_px: 480,
+        cell_width_px: 10,
+        cell_height_px: 20,
+    };
+
+    // Clicks the last frame row: its centre must land at the centre of that row in the frame.
+    let run = |reserve: bool, image_rows: u16| {
+        let null = std::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/null")
+            .expect("open /dev/null");
+        let mut backend = TerminalBackend::with_output_fd(size, false, false, 75, null.as_raw_fd());
+        backend.reserve_bottom_row = reserve;
+        assert_eq!(backend.image_rows(size.rows), image_rows);
+        let renderer_height = image_rows as u32 * size.cell_height_px as u32;
+
+        let display = Display::<TermwayState>::new().expect("Failed to create Wayland Display");
+        let dh = display.handle();
+        let mut state = TermwayState::new(&dh, 800, renderer_height, true);
+        assert_eq!(state.scale, 1.0);
+        state.set_virtual_size(640, 400);
+        assert!(!state.is_virtual_panning());
+        state.pixel_mouse = false;
+
+        let row = image_rows;
+        let mut child = None;
+        dispatch_mouse_event(
+            &mut state,
+            800,
+            renderer_height,
+            80,
+            backend.image_rows(size.rows),
+            &MouseEvent {
+                button: MouseButton::None,
+                action: MouseAction::Move,
+                col: 1,
+                row,
+                shift: false,
+                meta: false,
+                ctrl: false,
+            },
+            &mut child,
+        );
+        assert_eq!(
+            state.pointer.current_location().y,
+            (row as f64 - 0.5) * 20.0
+        );
+        // Stop the backend threads before the output file closes.
+        drop(backend);
+        drop(null);
+    };
+
+    // Bottom row reserved: row 23 -> y 450. Not reserved: row 24 -> y 470.
+    run(true, 23);
+    run(false, 24);
+}
+
+fn grid(cols: u16, rows: u16, cw: u16, ch: u16) -> TerminalSize {
+    TerminalSize {
+        cols,
+        rows,
+        width_px: cols * cw,
+        height_px: rows * ch,
+        cell_width_px: cw,
+        cell_height_px: ch,
+    }
+}
+
+/// A Kitty or Sixel backend of `size` writing to `/dev/null`. Bind it as `(_null, backend)`:
+/// the backend is dropped first, so the file stays open while its threads stop.
+fn null_backend(
+    size: TerminalSize,
+    reserve_bottom_row: bool,
+    sixel: bool,
+) -> (std::fs::File, TerminalBackend) {
+    let null = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/null")
+        .expect("open /dev/null");
+    let mut backend = TerminalBackend::with_output_fd(size, sixel, false, 75, null.as_raw_fd());
+    backend.reserve_bottom_row = reserve_bottom_row;
+    (null, backend)
+}
+
+/// The frame spans the image rows the backend draws: with the bottom row reserved (WM,
+/// Sixel, `--virtual-size`) the frame stays on the cell grid whether the desktop pans or not.
+#[test]
+fn test_next_frame_size_follows_the_backend_image_rows() {
+    let requested = grid(80, 24, 10, 20);
+    let size = |reserve, sixel| {
+        let (_null, backend) = null_backend(requested, reserve, sixel);
+        // Nothing applied yet: any size is a new frame.
+        let frame = next_frame_size(&backend, (0, 0), (0, 0), requested).expect("new frame");
+        (frame.width_px, frame.height_px)
+    };
+    assert_eq!(size(true, false), (800, 460));
+    assert_eq!(size(false, false), (800, 480));
+    // Sixel also rounds the height down to a multiple of 6.
+    assert_eq!(size(true, true), (800, 456));
+}
+
+/// A font change can keep the grid and the pixel size (here both clamped to the display
+/// limits): the cell the backend draws must still differ from the new one, or the tiles keep
+/// the old cell.
+#[test]
+fn test_next_frame_size_reacts_to_a_cell_change_alone() {
+    let applied = grid(1000, 300, 10, 20);
+    let (_null, backend) = null_backend(applied, true, false);
+    let physical = (MAX_DISPLAY_WIDTH, MAX_DISPLAY_HEIGHT);
+    assert_eq!(
+        next_frame_size(&backend, (1000, 300), physical, applied),
+        None,
+        "same grid, pixels and cell"
+    );
+
+    let after = next_frame_size(&backend, (1000, 300), physical, grid(1000, 300, 12, 24))
+        .expect("a cell change alone is a new frame");
+    assert_eq!((after.width_px as u32, after.height_px as u32), physical);
+    assert_eq!((after.cell_width_px, after.cell_height_px), (12, 24));
 }
