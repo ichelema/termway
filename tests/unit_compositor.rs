@@ -766,46 +766,63 @@ fn test_compositor_mouse_wheel_dispatch() {
     assert!(!state.dirty, "WheelRight should not request a redraw");
 }
 
+/// A wheel notch over a client window: the client receives the axis in its own frame, after the
+/// frame of the motion (ADR-0004), and termway waits for its commit instead of redrawing.
 #[test]
 fn test_compositor_wayland_pointer_motion_axis_frame_separation() {
-    use smithay::reexports::wayland_server::ListeningSocket;
-    use std::sync::Arc;
     use termway::compositor::input::dispatch_mouse_event;
-    use termway::compositor::state::ClientState;
     use termway::protocol::{MouseAction, MouseButton, MouseEvent};
 
-    let dir = tempfile::tempdir().expect("Failed to create tempdir");
-    let sock_path = dir.path().join("wayland-test-frame-separation");
-    let listener =
-        ListeningSocket::bind_absolute(sock_path.clone()).expect("Failed to bind socket");
+    let (mut client, mut state) = RawClient::connect();
+    // A toplevel (7) on a surface (5), and the pointer (9) of the seat (8).
+    let window = [
+        client.bind("wl_compositor", 1, 3),
+        client.bind("xdg_wm_base", 1, 4),
+        request(3, 0, &[5]),
+        request(4, 2, &[6, 5]),
+        request(6, 1, &[7]),
+        client.bind("wl_seat", 5, 8),
+        request(8, 0, &[9]),
+    ];
+    client.send(&mut state, &window);
 
-    let display = Display::<TermwayState>::new().expect("Failed to create Wayland Display");
-    let mut dh = display.handle();
+    // wl_pointer events.
+    const ENTER: u32 = 0;
+    const AXIS: u32 = 4;
+    const FRAME: u32 = 5;
+    const AXIS_SOURCE: u32 = 6;
+    const AXIS_DISCRETE: u32 = 8;
+    let axis_frame = [AXIS_SOURCE, AXIS_DISCRETE, AXIS, FRAME];
+    let mut expected = vec![ENTER, FRAME];
+    for button in [
+        MouseButton::WheelDown,
+        MouseButton::WheelUp,
+        MouseButton::WheelLeft,
+        MouseButton::WheelRight,
+    ] {
+        let wheel = MouseEvent {
+            button,
+            action: MouseAction::Press,
+            col: 40,
+            row: 15,
+            shift: false,
+            meta: false,
+            ctrl: false,
+        };
+        state.dirty = false;
+        dispatch_mouse_event(&mut state, 800, 600, 80, 24, &wheel, &mut None);
+        assert!(!state.dirty, "{button:?} should not request a redraw");
 
-    let mut state = TermwayState::new(&dh, 800, 600, true);
-    state.dirty = false;
-
-    // Connect client stream
-    let _client_stream =
-        std::os::unix::net::UnixStream::connect(&sock_path).expect("Failed to connect client");
-    let stream = listener.accept().unwrap().expect("Server accept failed");
-    let _client = dh
-        .insert_client(stream, Arc::new(ClientState::default()))
-        .unwrap();
-
-    // Dispatch a wheel event: this should call pointer.motion, pointer.frame, pointer.axis, pointer.frame
-    let wheel_down = MouseEvent {
-        button: MouseButton::WheelDown,
-        action: MouseAction::Press,
-        col: 40,
-        row: 15,
-        shift: false,
-        meta: false,
-        ctrl: false,
-    };
-    let mut child = None;
-    dispatch_mouse_event(&mut state, 800, 600, 80, 24, &wheel_down, &mut child);
-    assert!(!state.dirty);
+        expected.extend(axis_frame);
+        let received: Vec<u32> = client
+            .send(&mut state, &[])
+            .into_iter()
+            .filter(|event| event.object == 9)
+            .map(|event| event.opcode)
+            .collect();
+        assert_eq!(received, expected, "{button:?}");
+        expected.clear();
+    }
 }
 
 #[test]
@@ -3497,94 +3514,121 @@ fn test_mouse_gestures_request_redraw_only_when_the_screen_changes() {
     assert!(!redraws(&mut state, Middle, Release, to), "pan end");
 }
 
-/// A client can take a popup or a tooltip off the screen by destroying it, without a commit on
-/// any surface: termway must redraw on its own, not at the next unrelated event.
-#[test]
-fn test_destroyed_popup_and_surface_request_redraw() {
-    use std::collections::HashMap;
-    use std::io::{Read, Write};
-    use std::os::unix::net::UnixStream;
-    use std::sync::Arc;
-    use termway::compositor::state::ClientState;
+/// A Wayland client that speaks the wire protocol by hand, connected to a fresh compositor.
+struct RawClient {
+    display: Display<TermwayState>,
+    stream: std::os::unix::net::UnixStream,
+    /// Interface -> name in the registry (object 2).
+    globals: std::collections::HashMap<String, u32>,
+}
 
-    /// Wayland wire request: object id, `size << 16 | opcode`, arguments.
-    fn request(object: u32, opcode: u32, args: &[u32]) -> Vec<u8> {
-        let size = 8 + 4 * args.len() as u32;
-        [object, size << 16 | opcode]
-            .iter()
-            .chain(args)
-            .flat_map(|word| word.to_ne_bytes())
-            .collect()
+struct RawEvent {
+    object: u32,
+    opcode: u32,
+    args: Vec<u8>,
+}
+
+/// Wire request: object id, `size << 16 | opcode`, arguments.
+fn request(object: u32, opcode: u32, args: &[u32]) -> Vec<u8> {
+    let size = 8 + 4 * args.len() as u32;
+    [object, size << 16 | opcode]
+        .iter()
+        .chain(args)
+        .flat_map(|word| word.to_ne_bytes())
+        .collect()
+}
+
+impl RawClient {
+    fn connect() -> (Self, TermwayState) {
+        let display = Display::<TermwayState>::new().expect("Failed to create Wayland Display");
+        let mut dh = display.handle();
+        let mut state = TermwayState::new(&dh, 800, 600, true);
+        let (stream, server) = std::os::unix::net::UnixStream::pair().expect("socket pair");
+        stream.set_nonblocking(true).expect("nonblocking client");
+        let data = termway::compositor::state::ClientState::default();
+        dh.insert_client(server, std::sync::Arc::new(data))
+            .expect("insert client");
+        let mut client = Self {
+            display,
+            stream,
+            globals: Default::default(),
+        };
+        // wl_display.get_registry; each wl_registry.global carries name, interface and version.
+        for RawEvent { args, .. } in client.send(&mut state, &[request(1, 1, &[2])]) {
+            let word = |at: usize| u32::from_ne_bytes(args[at..at + 4].try_into().unwrap());
+            let interface = String::from_utf8_lossy(&args[8..7 + word(4) as usize]);
+            client.globals.insert(interface.into_owned(), word(0));
+        }
+        (client, state)
     }
 
     /// `wl_registry.bind`: global name, interface string, version, new object id.
-    fn bind(globals: &HashMap<String, u32>, interface: &str, id: u32) -> Vec<u8> {
+    fn bind(&self, interface: &str, version: u32, id: u32) -> Vec<u8> {
         let len = interface.len() + 1;
         let mut text = interface.as_bytes().to_vec();
         text.resize(len.next_multiple_of(4), 0);
         let (words, _) = text.as_chunks::<4>();
-        let args: Vec<u32> = [globals[interface], len as u32]
+        let args: Vec<u32> = [self.globals[interface], len as u32]
             .into_iter()
             .chain(words.iter().map(|w| u32::from_ne_bytes(*w)))
-            .chain([1, id])
+            .chain([version, id])
             .collect();
         request(2, 0, &args)
     }
 
-    let mut display = Display::<TermwayState>::new().expect("Failed to create Wayland Display");
-    let mut dh = display.handle();
-    let mut state = TermwayState::new(&dh, 800, 600, true);
-    let (mut client, server) = UnixStream::pair().expect("socket pair");
-    client.set_nonblocking(true).expect("nonblocking client");
-    dh.insert_client(server, Arc::new(ClientState::default()))
-        .expect("insert client");
+    /// Lets the compositor handle `requests`, then returns the events it has sent so far.
+    fn send(&mut self, state: &mut TermwayState, requests: &[Vec<u8>]) -> Vec<RawEvent> {
+        use std::io::{Read, Write};
 
-    let mut send = |state: &mut TermwayState, requests: &[Vec<u8>]| {
-        client.write_all(&requests.concat()).expect("send requests");
-        state.dirty = false;
-        display.dispatch_clients(state).expect("dispatch");
-        display.flush_clients().expect("flush");
-        let mut events = Vec::new();
+        self.stream.write_all(&requests.concat()).expect("send");
+        self.display.dispatch_clients(state).expect("dispatch");
+        self.display.flush_clients().expect("flush");
+        let mut bytes = Vec::new();
         // Ends with `WouldBlock` once the queued events are read.
-        let _ = client.read_to_end(&mut events);
+        let _ = self.stream.read_to_end(&mut bytes);
+        let mut rest = bytes.as_slice();
+        let mut events = Vec::new();
+        while let Some((header, _)) = rest.split_first_chunk::<8>() {
+            let object = u32::from_ne_bytes(header[..4].try_into().unwrap());
+            let word = u32::from_ne_bytes(header[4..].try_into().unwrap());
+            let (event, tail) = rest.split_at((word >> 16) as usize);
+            events.push(RawEvent {
+                object,
+                opcode: word & 0xffff,
+                args: event[8..].to_vec(),
+            });
+            rest = tail;
+        }
         events
-    };
-
-    // wl_display.get_registry -> object 2, then the names of the globals.
-    let events = send(&mut state, &[request(1, 1, &[2])]);
-    let word = |at: usize| u32::from_ne_bytes(events[at..at + 4].try_into().unwrap());
-    let mut globals = HashMap::new();
-    let mut at = 0;
-    while at < events.len() {
-        let len = word(at + 12) as usize;
-        let interface = String::from_utf8_lossy(&events[at + 16..at + 15 + len]).into_owned();
-        globals.insert(interface, word(at + 8));
-        at += (word(at + 4) >> 16) as usize;
     }
+}
 
-    // wl_compositor (3) and xdg_wm_base (4); a surface (5) with the popup role (8), sized by a
-    // positioner (6).
-    send(
-        &mut state,
-        &[
-            bind(&globals, "wl_compositor", 3),
-            bind(&globals, "xdg_wm_base", 4),
-            request(3, 0, &[5]),
-            request(4, 1, &[6]),
-            request(6, 1, &[100, 40]),
-            request(6, 2, &[0, 0, 10, 10]),
-            request(4, 2, &[7, 5]),
-            request(7, 2, &[8, 0, 6]),
-        ],
+/// A client can take a popup or a tooltip off the screen by destroying it, without a commit on
+/// any surface: termway must redraw on its own, not at the next unrelated event.
+#[test]
+fn test_destroyed_popup_and_surface_request_redraw() {
+    let (mut client, mut state) = RawClient::connect();
+    // A surface (5) with the popup role (8), sized by a positioner (6).
+    let popup = [
+        client.bind("wl_compositor", 1, 3),
+        client.bind("xdg_wm_base", 1, 4),
+        request(3, 0, &[5]),
+        request(4, 1, &[6]),
+        request(6, 1, &[100, 40]),
+        request(6, 2, &[0, 0, 10, 10]),
+        request(4, 2, &[7, 5]),
+        request(7, 2, &[8, 0, 6]),
+    ];
+    let mut redraws = |requests: &[Vec<u8>]| {
+        state.dirty = false;
+        client.send(&mut state, requests);
+        state.dirty
+    };
+    assert!(redraws(&popup), "a new popup is drawn");
+    assert!(redraws(&[request(8, 0, &[])]), "xdg_popup.destroy");
+    assert!(
+        !redraws(&[request(7, 0, &[])]),
+        "an xdg_surface without a role is not drawn"
     );
-    assert!(state.dirty, "a new popup is drawn");
-
-    send(&mut state, &[request(8, 0, &[])]);
-    assert!(state.dirty, "xdg_popup.destroy");
-
-    send(&mut state, &[request(7, 0, &[])]);
-    assert!(!state.dirty, "an xdg_surface without a role is not drawn");
-
-    send(&mut state, &[request(5, 0, &[])]);
-    assert!(state.dirty, "wl_surface.destroy");
+    assert!(redraws(&[request(5, 0, &[])]), "wl_surface.destroy");
 }
