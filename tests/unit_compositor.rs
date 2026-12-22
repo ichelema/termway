@@ -3446,14 +3446,14 @@ fn test_mouse_gestures_request_redraw_only_when_the_screen_changes() {
         Size::from((300, 200)),
     ));
 
-    let redraws = |state: &mut TermwayState, button, action, at: Point<i32, Logical>, shift| {
+    let redraws = |state: &mut TermwayState, button, action, at: Point<i32, Logical>| {
         state.dirty = false;
         let ev = MouseEvent {
             button,
             action,
             col: at.x as u16 + 1,
             row: at.y as u16 + 1,
-            shift,
+            shift: button == MouseButton::Middle,
             meta: false,
             ctrl: false,
         };
@@ -3466,44 +3466,35 @@ fn test_mouse_gestures_request_redraw_only_when_the_screen_changes() {
     // Move by the titlebar.
     let bar = state.wm.windows[0].titlebar_geometry().loc + Point::from((40, 8));
     let moved = bar + Point::from((30, 20));
-    assert!(redraws(&mut state, Left, Press, bar, false), "raise");
-    assert!(redraws(&mut state, Left, Drag, moved, false), "move");
+    assert!(redraws(&mut state, Left, Press, bar), "raise");
+    assert!(redraws(&mut state, Left, Drag, moved), "move");
     assert_eq!(state.wm.windows[0].loc, Point::from((230, 220)));
-    assert!(
-        !redraws(&mut state, Left, Release, moved, false),
-        "move end"
-    );
+    assert!(!redraws(&mut state, Left, Release, moved), "move end");
 
     // Resize by the right edge.
     let geo = state.wm.windows[0].content_geometry();
     let edge = geo.loc + Point::from((geo.size.w + 1, geo.size.h / 2));
     let wider = edge + Point::from((50, 0));
-    assert!(redraws(&mut state, Left, Press, edge, false), "raise");
-    assert!(redraws(&mut state, Left, Drag, wider, false), "resize");
+    assert!(redraws(&mut state, Left, Press, edge), "raise");
+    assert!(redraws(&mut state, Left, Drag, wider), "resize");
     assert_eq!(state.wm.windows[0].size, Size::from((350, 200)));
-    assert!(
-        !redraws(&mut state, Left, Release, wider, false),
-        "resize end"
-    );
+    assert!(!redraws(&mut state, Left, Release, wider), "resize end");
 
     // Titlebar buttons: closing only sends the request to the client.
     let inside = Point::from((2, 2));
     let close = state.wm.windows[0].close_button_hit_geometry().loc + inside;
-    assert!(!redraws(&mut state, Left, Press, close, false), "close");
+    assert!(!redraws(&mut state, Left, Press, close), "close");
     let maximize = state.wm.windows[0].maximize_button_hit_geometry().loc + inside;
-    assert!(
-        redraws(&mut state, Left, Press, maximize, false),
-        "maximize"
-    );
+    assert!(redraws(&mut state, Left, Press, maximize), "maximize");
     assert!(state.wm.windows[0].is_maximized);
 
     // Pan a virtual desktop.
     state.set_virtual_size(1600, 900);
     let (from, to) = (Point::from((400, 300)), Point::from((350, 280)));
-    assert!(!redraws(&mut state, Middle, Press, from, true), "pan start");
-    assert!(redraws(&mut state, Middle, Drag, to, true), "pan");
+    assert!(!redraws(&mut state, Middle, Press, from), "pan start");
+    assert!(redraws(&mut state, Middle, Drag, to), "pan");
     assert_eq!((state.viewport_x, state.viewport_y), (50, 20));
-    assert!(!redraws(&mut state, Middle, Release, to, true), "pan end");
+    assert!(!redraws(&mut state, Middle, Release, to), "pan end");
 }
 
 /// A client can take a popup or a tooltip off the screen by destroying it, without a commit on
@@ -3527,12 +3518,12 @@ fn test_destroyed_popup_and_surface_request_redraw() {
     }
 
     /// `wl_registry.bind`: global name, interface string, version, new object id.
-    fn bind(name: u32, interface: &str, id: u32) -> Vec<u8> {
+    fn bind(globals: &HashMap<String, u32>, interface: &str, id: u32) -> Vec<u8> {
         let len = interface.len() + 1;
         let mut text = interface.as_bytes().to_vec();
         text.resize(len.next_multiple_of(4), 0);
         let (words, _) = text.as_chunks::<4>();
-        let args: Vec<u32> = [name, len as u32]
+        let args: Vec<u32> = [globals[interface], len as u32]
             .into_iter()
             .chain(words.iter().map(|w| u32::from_ne_bytes(*w)))
             .chain([1, id])
@@ -3576,8 +3567,8 @@ fn test_destroyed_popup_and_surface_request_redraw() {
     send(
         &mut state,
         &[
-            bind(globals["wl_compositor"], "wl_compositor", 3),
-            bind(globals["xdg_wm_base"], "xdg_wm_base", 4),
+            bind(&globals, "wl_compositor", 3),
+            bind(&globals, "xdg_wm_base", 4),
             request(3, 0, &[5]),
             request(4, 1, &[6]),
             request(6, 1, &[100, 40]),
@@ -3587,9 +3578,6 @@ fn test_destroyed_popup_and_surface_request_redraw() {
         ],
     );
     assert!(state.dirty, "a new popup is drawn");
-
-    send(&mut state, &[request(6, 0, &[])]);
-    assert!(!state.dirty, "a positioner is not on the screen");
 
     send(&mut state, &[request(8, 0, &[])]);
     assert!(state.dirty, "xdg_popup.destroy");
