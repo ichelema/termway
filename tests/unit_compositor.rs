@@ -724,7 +724,7 @@ fn test_compositor_mouse_wheel_dispatch() {
     };
     let mut child = None;
     dispatch_mouse_event(&mut state, 800, 600, 80, 24, &wheel_up, &mut child);
-    assert!(state.dirty, "WheelUp should set state.dirty = true");
+    assert!(!state.dirty, "WheelUp should not request a redraw");
 
     state.dirty = false;
     let wheel_down = MouseEvent {
@@ -737,7 +737,7 @@ fn test_compositor_mouse_wheel_dispatch() {
         ctrl: false,
     };
     dispatch_mouse_event(&mut state, 800, 600, 80, 24, &wheel_down, &mut child);
-    assert!(state.dirty, "WheelDown should set state.dirty = true");
+    assert!(!state.dirty, "WheelDown should not request a redraw");
 
     state.dirty = false;
     let wheel_left = MouseEvent {
@@ -750,7 +750,7 @@ fn test_compositor_mouse_wheel_dispatch() {
         ctrl: false,
     };
     dispatch_mouse_event(&mut state, 800, 600, 80, 24, &wheel_left, &mut child);
-    assert!(state.dirty, "WheelLeft should set state.dirty = true");
+    assert!(!state.dirty, "WheelLeft should not request a redraw");
 
     state.dirty = false;
     let wheel_right = MouseEvent {
@@ -763,7 +763,7 @@ fn test_compositor_mouse_wheel_dispatch() {
         ctrl: false,
     };
     dispatch_mouse_event(&mut state, 800, 600, 80, 24, &wheel_right, &mut child);
-    assert!(state.dirty, "WheelRight should set state.dirty = true");
+    assert!(!state.dirty, "WheelRight should not request a redraw");
 }
 
 #[test]
@@ -805,7 +805,7 @@ fn test_compositor_wayland_pointer_motion_axis_frame_separation() {
     };
     let mut child = None;
     dispatch_mouse_event(&mut state, 800, 600, 80, 24, &wheel_down, &mut child);
-    assert!(state.dirty);
+    assert!(!state.dirty);
 }
 
 #[test]
@@ -3424,6 +3424,86 @@ fn test_next_frame_size_reacts_to_a_cell_change_alone() {
         .expect("a cell change alone is a new frame");
     assert_eq!((after.width_px as u32, after.height_px as u32), physical);
     assert_eq!((after.cell_width_px, after.cell_height_px), (12, 24));
+}
+
+/// A pointer gesture asks for a redraw only when it changes what termway draws: starting a pan,
+/// asking a client to close and ending a drag leave the screen as it is.
+#[test]
+fn test_mouse_gestures_request_redraw_only_when_the_screen_changes() {
+    use smithay::utils::{Logical, Point, Size};
+    use termway::compositor::input::dispatch_mouse_event;
+    use termway::compositor::window::ManagedWindow;
+    use termway::protocol::{MouseAction, MouseButton, MouseEvent};
+
+    let display = Display::<TermwayState>::new().expect("Failed to create Wayland Display");
+    let dh = display.handle();
+    let mut state = TermwayState::new(&dh, 800, 600, true);
+    state.pixel_mouse = true;
+    state.wm.windows.push(ManagedWindow::new_dummy(
+        1,
+        "App".into(),
+        Point::from((200, 200)),
+        Size::from((300, 200)),
+    ));
+
+    let redraws = |state: &mut TermwayState, button, action, at: Point<i32, Logical>, shift| {
+        state.dirty = false;
+        let ev = MouseEvent {
+            button,
+            action,
+            col: at.x as u16 + 1,
+            row: at.y as u16 + 1,
+            shift,
+            meta: false,
+            ctrl: false,
+        };
+        dispatch_mouse_event(state, 800, 600, 80, 24, &ev, &mut None);
+        state.dirty
+    };
+    use MouseAction::{Drag, Press, Release};
+    use MouseButton::{Left, Middle};
+
+    // Move by the titlebar.
+    let bar = state.wm.windows[0].titlebar_geometry().loc + Point::from((40, 8));
+    let moved = bar + Point::from((30, 20));
+    assert!(redraws(&mut state, Left, Press, bar, false), "raise");
+    assert!(redraws(&mut state, Left, Drag, moved, false), "move");
+    assert_eq!(state.wm.windows[0].loc, Point::from((230, 220)));
+    assert!(
+        !redraws(&mut state, Left, Release, moved, false),
+        "move end"
+    );
+
+    // Resize by the right edge.
+    let geo = state.wm.windows[0].content_geometry();
+    let edge = geo.loc + Point::from((geo.size.w + 1, geo.size.h / 2));
+    let wider = edge + Point::from((50, 0));
+    assert!(redraws(&mut state, Left, Press, edge, false), "raise");
+    assert!(redraws(&mut state, Left, Drag, wider, false), "resize");
+    assert_eq!(state.wm.windows[0].size, Size::from((350, 200)));
+    assert!(
+        !redraws(&mut state, Left, Release, wider, false),
+        "resize end"
+    );
+
+    // Titlebar buttons: closing only sends the request to the client.
+    let inside = Point::from((2, 2));
+    let close = state.wm.windows[0].close_button_hit_geometry().loc + inside;
+    assert!(!redraws(&mut state, Left, Press, close, false), "close");
+    let maximize = state.wm.windows[0].maximize_button_hit_geometry().loc + inside;
+    assert!(
+        redraws(&mut state, Left, Press, maximize, false),
+        "maximize"
+    );
+    assert!(state.wm.windows[0].is_maximized);
+
+    // Pan a virtual desktop.
+    state.set_virtual_size(1600, 900);
+    let (from, to) = (Point::from((400, 300)), Point::from((350, 280)));
+    assert!(!redraws(&mut state, Middle, Press, from, true), "pan start");
+    assert!(redraws(&mut state, Middle, Drag, to, true), "pan");
+    assert_eq!((state.viewport_x, state.viewport_y), (50, 20));
+    assert!(!redraws(&mut state, Middle, Release, to, true), "pan end");
 }
 
 /// A client can take a popup or a tooltip off the screen by destroying it, without a commit on
