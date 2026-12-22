@@ -3460,7 +3460,7 @@ fn test_mouse_gestures_redraw_requests() {
     let dh = display.handle();
     let mut state = TermwayState::new(&dh, 800, 600, true);
     state.pixel_mouse = true;
-    // The window under test (1) starts below another one, so the first press raises it.
+    // The window under test (1) starts below another one.
     for (id, loc) in [(1, (200, 200)), (2, (500, 450))] {
         state.wm.windows.push(ManagedWindow::new_dummy(
             id,
@@ -3486,6 +3486,14 @@ fn test_mouse_gestures_redraw_requests() {
     };
     use MouseAction::{Drag, Press, Release};
     use MouseButton::{Left, Middle};
+
+    // Raise by the content: this press relies on `raise_window` alone for its redraw.
+    for id in [1, 2] {
+        let content = state.wm.get(id).unwrap().loc + Point::from((150, 100));
+        assert!(redraws(&mut state, Left, Press, content), "raise {id}");
+        assert_eq!(state.wm.windows[1].id, id);
+        redraws(&mut state, Left, Release, content);
+    }
 
     // Move by the titlebar.
     let bar = state.wm.windows[0].titlebar_geometry().loc + Point::from((40, 8));
