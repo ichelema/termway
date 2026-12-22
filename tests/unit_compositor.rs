@@ -823,6 +823,9 @@ fn test_compositor_wayland_pointer_motion_axis_frame_separation() {
         assert_eq!(received, expected, "{button:?}");
         expected.clear();
     }
+
+    client.send(&mut state, &[request(5, 6, &[])]);
+    assert!(state.dirty, "the wl_surface.commit requests the redraw");
 }
 
 #[test]
@@ -3453,7 +3456,7 @@ fn test_next_frame_size_reacts_to_a_cell_change_alone() {
 fn test_mouse_gestures_redraw_requests() {
     use smithay::utils::{Logical, Point, Size};
     use termway::compositor::input::dispatch_mouse_event;
-    use termway::compositor::window::ManagedWindow;
+    use termway::compositor::window::{ManagedWindow, WindowDragState};
     use termway::protocol::{MouseAction, MouseButton, MouseEvent};
 
     let display = Display::<TermwayState>::new().expect("Failed to create Wayland Display");
@@ -3492,7 +3495,13 @@ fn test_mouse_gestures_redraw_requests() {
         let content = state.wm.get(id).unwrap().loc + Point::from((150, 100));
         assert!(redraws(&mut state, Left, Press, content), "raise {id}");
         assert_eq!(state.wm.windows[1].id, id);
-        redraws(&mut state, Left, Release, content);
+        // A move started by the client (xdg_toplevel.move) ends with the press still grabbed.
+        assert!(state.pointer.is_grabbed());
+        state.wm.drag_state = WindowDragState::Moving {
+            start_cursor: (content.x as f64, content.y as f64),
+            start_window_pos: (0, 0),
+        };
+        assert!(!redraws(&mut state, Left, Release, content), "move end");
     }
 
     // Move by the titlebar.
