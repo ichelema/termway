@@ -2481,6 +2481,9 @@ fn test_compositor_wheel_skips_redundant_motion() {
     );
     assert!(take_events(&events).is_empty());
 
+    // No wheel notch below requests a redraw, even under a grab (e.g. an open menu).
+    state.dirty = false;
+
     // 3. WheelDown at same (40, 15) -> ["axis", "frame"] (no redundant motion)
     dispatch_mouse_event(
         &mut state,
@@ -2567,6 +2570,7 @@ fn test_compositor_wheel_skips_redundant_motion() {
         take_events(&events),
         vec!["motion", "frame", "axis", "frame"]
     );
+    assert!(!state.dirty);
 }
 
 #[test]
