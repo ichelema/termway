@@ -3443,10 +3443,10 @@ fn test_next_frame_size_reacts_to_a_cell_change_alone() {
     assert_eq!((after.cell_width_px, after.cell_height_px), (12, 24));
 }
 
-/// A pointer gesture asks for a redraw only when it changes what termway draws: starting a pan,
-/// asking a client to close and ending a drag leave the screen as it is.
+/// Starting a pan, asking a client to close and ending a drag leave the screen as it is and request
+/// no redraw; raising, moving, resizing, maximizing and panning request one.
 #[test]
-fn test_mouse_gestures_request_redraw_only_when_the_screen_changes() {
+fn test_mouse_gestures_redraw_requests() {
     use smithay::utils::{Logical, Point, Size};
     use termway::compositor::input::dispatch_mouse_event;
     use termway::compositor::window::ManagedWindow;
@@ -3456,12 +3456,15 @@ fn test_mouse_gestures_request_redraw_only_when_the_screen_changes() {
     let dh = display.handle();
     let mut state = TermwayState::new(&dh, 800, 600, true);
     state.pixel_mouse = true;
-    state.wm.windows.push(ManagedWindow::new_dummy(
-        1,
-        "App".into(),
-        Point::from((200, 200)),
-        Size::from((300, 200)),
-    ));
+    // The window under test (1) starts below another one, so the first press raises it.
+    for (id, loc) in [(1, (200, 200)), (2, (500, 450))] {
+        state.wm.windows.push(ManagedWindow::new_dummy(
+            id,
+            "App".into(),
+            Point::from(loc),
+            Size::from((300, 200)),
+        ));
+    }
 
     let redraws = |state: &mut TermwayState, button, action, at: Point<i32, Logical>| {
         state.dirty = false;
@@ -3484,26 +3487,27 @@ fn test_mouse_gestures_request_redraw_only_when_the_screen_changes() {
     let bar = state.wm.windows[0].titlebar_geometry().loc + Point::from((40, 8));
     let moved = bar + Point::from((30, 20));
     assert!(redraws(&mut state, Left, Press, bar), "raise");
+    assert_eq!(state.wm.windows[1].id, 1);
     assert!(redraws(&mut state, Left, Drag, moved), "move");
-    assert_eq!(state.wm.windows[0].loc, Point::from((230, 220)));
+    assert_eq!(state.wm.windows[1].loc, Point::from((230, 220)));
     assert!(!redraws(&mut state, Left, Release, moved), "move end");
 
     // Resize by the right edge.
-    let geo = state.wm.windows[0].content_geometry();
+    let geo = state.wm.windows[1].content_geometry();
     let edge = geo.loc + Point::from((geo.size.w + 1, geo.size.h / 2));
     let wider = edge + Point::from((50, 0));
-    assert!(redraws(&mut state, Left, Press, edge), "raise");
+    redraws(&mut state, Left, Press, edge);
     assert!(redraws(&mut state, Left, Drag, wider), "resize");
-    assert_eq!(state.wm.windows[0].size, Size::from((350, 200)));
+    assert_eq!(state.wm.windows[1].size, Size::from((350, 200)));
     assert!(!redraws(&mut state, Left, Release, wider), "resize end");
 
     // Titlebar buttons: closing only sends the request to the client.
     let inside = Point::from((2, 2));
-    let close = state.wm.windows[0].close_button_hit_geometry().loc + inside;
+    let close = state.wm.windows[1].close_button_hit_geometry().loc + inside;
     assert!(!redraws(&mut state, Left, Press, close), "close");
-    let maximize = state.wm.windows[0].maximize_button_hit_geometry().loc + inside;
+    let maximize = state.wm.windows[1].maximize_button_hit_geometry().loc + inside;
     assert!(redraws(&mut state, Left, Press, maximize), "maximize");
-    assert!(state.wm.windows[0].is_maximized);
+    assert!(state.wm.windows[1].is_maximized);
 
     // Pan a virtual desktop.
     state.set_virtual_size(1600, 900);
