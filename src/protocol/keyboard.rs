@@ -166,6 +166,17 @@ impl KeyboardParser {
                     let number: u32 = fields.next().and_then(|s| s.parse().ok()).unwrap_or(0);
                     let (number, term_char) = keypad_main_key((number, bytes[term_idx]));
                     let mut mod_parts = fields.next().unwrap_or("1").split(':');
+                    // Only `CSI u` has a third field (the text of the key): any other sequence
+                    // with more than two fields is not a key
+                    if bytes[term_idx] != b'u' && fields.next().is_some() {
+                        return Some((
+                            KeyEvent {
+                                code: KeyCode::Ignore,
+                                is_press: true,
+                            },
+                            total_len,
+                        ));
+                    }
                     let mods: u32 = mod_parts.next().and_then(|s| s.parse().ok()).unwrap_or(1);
                     let event_type: u32 =
                         mod_parts.next().and_then(|s| s.parse().ok()).unwrap_or(1);

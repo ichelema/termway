@@ -607,4 +607,16 @@ fn test_numeric_modifiers_keep_the_other_sequences() {
     ] {
         assert_eq!(parse_whole(seq).0, KeyCode::Ignore, "{seq:?}");
     }
+    // Only `CSI u` has a third field, the text of the key: anything else is not a key
+    for seq in [
+        "\x1b[24;5;7~",
+        "\x1b[3;1;9~",
+        "\x1b[3;3;9~",
+        "\x1b[1;3;5R",
+        "\x1b[1;2;5A",
+    ] {
+        assert_eq!(parse_whole(seq).0, KeyCode::Ignore, "{seq:?}");
+    }
+    assert_eq!(parse_whole("\x1b[97;5;97u").0, KeyCode::Ctrl('a'));
+    assert_eq!(parse_whole("\x1b[57426;1;97u").0, KeyCode::Delete);
 }
