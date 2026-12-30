@@ -297,31 +297,28 @@ impl KeyboardParser {
                                 }
                             }
                         }
+                        // Kitty Keyboard Protocol keys with Alt/Super
+                        b'u' if alt || logo => match number {
+                            9 => mod_key(15),
+                            13 => mod_key(28),
+                            27 => mod_key(1),
+                            127 => mod_key(14),
+                            57386 => mod_key(87),
+                            57387 => mod_key(88),
+                            _ => match char::from_u32(number) {
+                                Some(ch) => KeyCode::ModChar {
+                                    ch,
+                                    shift,
+                                    ctrl,
+                                    alt,
+                                    logo,
+                                },
+                                None => KeyCode::Ignore,
+                            },
+                        },
                         b'u' => {
                             // Kitty Keyboard Protocol: CSI <codepoint> [; <modifiers> [: <event_type>]] u
-                            if alt || logo {
-                                let code = match number {
-                                    9 => mod_key(15),
-                                    13 => mod_key(28),
-                                    27 => mod_key(1),
-                                    127 => mod_key(14),
-                                    57386 => mod_key(87),
-                                    57387 => mod_key(88),
-                                    _ => match char::from_u32(number) {
-                                        Some(ch) => KeyCode::ModChar {
-                                            ch,
-                                            shift,
-                                            ctrl,
-                                            alt,
-                                            logo,
-                                        },
-                                        None => KeyCode::Ignore,
-                                    },
-                                };
-                                return Some((KeyEvent { code, is_press }, total_len));
-                            }
-
-                            let code = match number {
+                            match number {
                                 9 => {
                                     if ctrl && shift {
                                         KeyCode::CtrlShiftTab
@@ -371,9 +368,7 @@ impl KeyboardParser {
                                         KeyCode::Ignore
                                     }
                                 }
-                            };
-
-                            return Some((KeyEvent { code, is_press }, total_len));
+                            }
                         }
                         _ => KeyCode::Ignore,
                     };
