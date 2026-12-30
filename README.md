@@ -14,7 +14,7 @@
   - High-definition inline rendering using **Kitty Graphics Protocol** and **Sixel Graphics Protocol**. Works with terminals on Linux, macOS (iTerm2, Ghostty, Kitty), and Windows Terminal!
   - Run full graphical tools over a single standard SSH connection (single PTY), even in bastion hosts, air-gapped environments, or cloud VMs where port forwarding (`AllowTcpForwarding no`) is blocked.
 - **Full Mouse & Keyboard Interaction (Hover, Resize, Cursor Shape & 1px Precision Tracking)**:
-  - Supports **xterm SGR 1006 mouse protocol (Any-event 1003h)** and **SGR-Pixels (DECSET 1016h)**: Automatically enables 1-pixel precision mouse tracking on supported terminals (Kitty, WezTerm, Foot, Ghostty) for sub-millimeter control over tiny UI elements like YouTube seek bars and sliders. Detects left/middle/right clicks, dragging, scrolling, and cursor hover motion.
+  - Supports **xterm SGR 1006 mouse protocol (Any-event 1003h)** and **SGR-Pixels (DECSET 1016h)**: Automatically enables 1-pixel precision mouse tracking on supported terminals (Kitty, WezTerm, Foot, Ghostty) for sub-millimeter control over tiny UI elements like YouTube seek bars and sliders; falls back to SGR 1006 cell mouse inside Zellij, which does not implement `1016h`. Detects left/middle/right clicks, dragging, scrolling, and cursor hover motion.
   - Automatically queries **SGR 14t (Report text area size in pixels)** on startup to calculate exact font cell dimensions, achieving 1:1 pixel-perfect cursor tracking and aspect ratio with zero coordinate drift.
   - **OSC 22 Mouse Cursor Shape Synchronization**: Dynamically synchronizes terminal mouse cursor shapes (`\x1b]22;<name>\x07`) to reflect window borders, resize handles (`nwse-resize`), titlebar drag (`grab`), and buttons (`pointer`).
   - **Kitty Keyboard Protocol**: Supports progressive keyboard enhancement (`\x1b[>1u`), providing unambiguous modifier combinations and special escape sequences without breaking standard terminals.
@@ -193,7 +193,7 @@ The compiled binary will be placed at `target/aarch64-unknown-linux-gnu/release/
 ### Distribution Packages & musl Static Build
 
 - **Static `x86_64-unknown-linux-musl` Binary**: Build a self-contained musl binary with Alpine `pixman-static` + `libxkbcommon-static` via `./scripts/build_musl_static.sh` (see [`packaging/musl/Dockerfile`](packaging/musl/Dockerfile)).
-- **Debian / Ubuntu (`.deb`)**: Generate `.deb` packages via `./scripts/package_deb.sh target/release/termway v0.31.4 amd64 dist/` (also published in GitHub Releases).
+- **Debian / Ubuntu (`.deb`)**: Generate `.deb` packages via `./scripts/package_deb.sh target/release/termway v0.32.1 amd64 dist/` (also published in GitHub Releases).
 - **Fedora / RHEL (`.rpm`) & Arch Linux (AUR)**: RPM spec and Arch `PKGBUILD` live in [`packaging/rpm/termway.spec`](packaging/rpm/termway.spec) and [`packaging/aur/PKGBUILD`](packaging/aur/PKGBUILD) (see [`packaging/README.md`](packaging/README.md)).
 
 ---
@@ -449,7 +449,7 @@ command = "mount -o remount,rw /tmp/.X11-unix"
 
 ## Running Tests
 
-`termway` comes with a comprehensive test suite (unit, integration, benchmark, and end-to-end tests: 272 tests total, plus 1 ignored encoder benchmark):
+`termway` comes with a comprehensive test suite (unit, integration, benchmark, and end-to-end tests: 283 tests total, plus 1 ignored encoder benchmark):
 
 ```bash
 cargo test --release

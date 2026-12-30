@@ -14,7 +14,7 @@
   - **Kitty Graphics Protocol** および **Sixel Graphics Protocol** を使用し、端末内に高精細な画像としてインライン描画。Windows Terminal や Mac の iTerm2 にも対応！
   - SSH の単一ポート（PTY 1本）のみが通る踏み台環境やクラウド、tmux セッション内でも、追加のポートフォワーディングやクライアント側XサーバーなしでGUIツールが利用可能。
 - **フルマウス＆キーボード対話 (ホバー・リサイズ・カーソル形状同期 & 1px精度追従)**:
-  - **xterm SGR 1006 マウスプロトコル (Any-event 1003h)** および **SGR-Pixels (DECSET 1016h)** に対応：Kitty、WezTerm、Foot、Ghostty などの対応端末では 1 ピクセル単位の高精度マウストラッキングを自動有効化し、YouTube のシークバーやスライダーなどの極小 UI も正確にクリック・ドラッグ可能！クリック、ドラッグ、ホイールスクロールに加えてマウスカーソルの移動（ホバー追従）を完全検知。
+  - **xterm SGR 1006 マウスプロトコル (Any-event 1003h)** および **SGR-Pixels (DECSET 1016h)** に対応：Kitty、WezTerm、Foot、Ghostty などの対応端末では 1 ピクセル単位の高精度マウストラッキングを自動有効化し、YouTube のシークバーやスライダーなどの極小 UI も正確にクリック・ドラッグ可能！`1016h` 非対応の Zellij 内では SGR 1006 セルモードへ自動フォールバック。クリック、ドラッグ、ホイールスクロールに加えてマウスカーソルの移動（ホバー追従）を完全検知。
   - 端末起動時に **SGR 14t（Report text area size in pixels）** を自動送信してターミナルの物理フォントピクセルサイズをミリ秒単位で厳密に取得。Sixel時の1:1アスペクト比描画とピクセルパーフェクトな座標同期（ドリフト防止）を実現！
   - **OSC 22 マウスカーソル形状同期**: ウィンドウの枠線やリサイズハンドル（`nwse-resize`）、タイトルバードラッグ（`grab`）、ボタン（`pointer`）など、ホバー対象に応じてターミナルのマウスカーソル形状を動的に同期（`\x1b]22;<name>\x07`）。
   - **Kitty Keyboard Protocol**: プログレッシブなキーボード拡張（`\x1b[>1u`）をサポートし、標準端末との互換性を保ちながら修飾キーの組み合わせやエスケープシーケンスの曖昧性を解消。
@@ -193,7 +193,7 @@ PKG_CONFIG_ALLOW_CROSS=1 PKG_CONFIG_PATH=/usr/lib/aarch64-linux-gnu/pkgconfig \
 ### ディストロ配布パッケージ ＆ musl スタティックビルド
 
 - **自己完結 `x86_64-unknown-linux-musl` バイナリ**: Alpine の `pixman-static` + `libxkbcommon-static` を静的リンクした musl バイナリを `./scripts/build_musl_static.sh`（[`packaging/musl/Dockerfile`](packaging/musl/Dockerfile)）で生成できます。
-- **Debian / Ubuntu (`.deb`)**: `./scripts/package_deb.sh target/release/termway v0.31.4 amd64 dist/` で `.deb` パッケージを生成できます（GitHub Releases でも配布）。
+- **Debian / Ubuntu (`.deb`)**: `./scripts/package_deb.sh target/release/termway v0.32.1 amd64 dist/` で `.deb` パッケージを生成できます（GitHub Releases でも配布）。
 - **Fedora / RHEL (`.rpm`) ・ Arch Linux (AUR)**: [`packaging/rpm/termway.spec`](packaging/rpm/termway.spec) および [`packaging/aur/PKGBUILD`](packaging/aur/PKGBUILD) を収録しています（詳細は [`packaging/README.md`](packaging/README.md)）。
 
 ---
@@ -458,7 +458,7 @@ command = "mount -o remount,rw /tmp/.X11-unix"
 本プロジェクトは要求仕様からシステム受入テストまでの厳密なトレーサビリティを確保して開発されており、単体テスト・結合テスト・ベンチマークテスト・E2Eシステムテストが整備されています。
 
 ```bash
-# 全テスト (単体・結合・ベンチマーク・E2E: 計272テスト + 無視指定のエンコーダベンチマーク 1 件) の実行
+# 全テスト (単体・結合・ベンチマーク・E2E: 計283テスト + 無視指定のエンコーダベンチマーク 1 件) の実行
 cargo test --release
 ```
 
