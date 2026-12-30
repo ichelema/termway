@@ -89,24 +89,23 @@ pub struct KeyEvent {
 /// text. A lock never selects another key, so its bit is dropped before the comparison.
 const LOCK_BITS: u32 = 64 | 128;
 
-/// `CSI <number> <terminator>` of the main key equivalent to a keypad key that does not produce
-/// text (kitty reports these keypad keys as `CSI <codepoint> u`).
-fn keypad_main_key(codepoint: u32) -> Option<(u32, u8)> {
-    let main_key = match codepoint {
-        57414 => (13, b'u'), // Enter
-        57417 => (1, b'D'),  // Left
-        57418 => (1, b'C'),  // Right
-        57419 => (1, b'A'),  // Up
-        57420 => (1, b'B'),  // Down
-        57421 => (5, b'~'),  // Page Up
-        57422 => (6, b'~'),  // Page Down
-        57423 => (1, b'H'),  // Home
-        57424 => (1, b'F'),  // End
-        57425 => (2, b'~'),  // Insert
-        57426 => (3, b'~'),  // Delete
-        _ => return None,
-    };
-    Some(main_key)
+/// Translates a keypad key that does not produce text (kitty reports it as `CSI <codepoint> u`) to
+/// the `CSI <number> <terminator>` of the equivalent main key. Other keys are returned unchanged.
+fn keypad_main_key(key: (u32, u8)) -> (u32, u8) {
+    match key {
+        (57414, b'u') => (13, b'u'), // Enter
+        (57417, b'u') => (1, b'D'),  // Left
+        (57418, b'u') => (1, b'C'),  // Right
+        (57419, b'u') => (1, b'A'),  // Up
+        (57420, b'u') => (1, b'B'),  // Down
+        (57421, b'u') => (5, b'~'),  // Page Up
+        (57422, b'u') => (6, b'~'),  // Page Down
+        (57423, b'u') => (1, b'H'),  // Home
+        (57424, b'u') => (1, b'F'),  // End
+        (57425, b'u') => (2, b'~'),  // Insert
+        (57426, b'u') => (3, b'~'),  // Delete
+        _ => key,
+    }
 }
 
 pub struct KeyboardParser;
@@ -159,13 +158,13 @@ impl KeyboardParser {
                 }
 
                 if let Some(term_idx) = term_idx {
-                    let mut term_char = bytes[term_idx];
                     let params = std::str::from_utf8(&bytes[2..term_idx]).unwrap_or("");
                     let total_len = term_idx + 1;
 
                     // Key sequences: CSI <number> [; <modifiers> [: <event_type>]] <terminator>
                     let mut fields = params.split(';');
-                    let mut number: u32 = fields.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+                    let number: u32 = fields.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+                    let (number, term_char) = keypad_main_key((number, bytes[term_idx]));
                     let mut mod_parts = fields.next().unwrap_or("1").split(':');
                     let mods: u32 = mod_parts.next().and_then(|s| s.parse().ok()).unwrap_or(1);
                     let event_type: u32 =
@@ -183,12 +182,6 @@ impl KeyboardParser {
                         alt,
                         logo,
                     };
-
-                    if term_char == b'u' {
-                        if let Some(main_key) = keypad_main_key(number) {
-                            (number, term_char) = main_key;
-                        }
-                    }
 
                     // Navigation keys with Alt/Super: CSI 1;<modifiers>[:<event_type>] A/B/C/D/H/F/P/Q/R/S
                     if number == 1 && (alt || logo) {
