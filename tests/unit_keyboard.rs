@@ -480,16 +480,13 @@ fn test_malformed_csi_recovers_and_preserves_following_escape() {
     }
 }
 
-/// kitty modifier bits of Caps Lock, Num Lock and both.
-const LOCKS: [u32; 3] = [64, 128, 64 | 128];
-
 /// Key sequence as kitty writes it: without modifiers the parameter is omitted, and so is the
 /// number 1 of the letter forms.
 fn csi(number: u32, final_byte: char, bits: u32) -> String {
     match (number, bits) {
-        (1, 0) if final_byte.is_ascii_uppercase() => format!("\u{1b}[{final_byte}"),
-        (_, 0) => format!("\u{1b}[{number}{final_byte}"),
-        _ => format!("\u{1b}[{number};{}{final_byte}", bits + 1),
+        (1, 0) if final_byte.is_ascii_uppercase() => format!("\x1b[{final_byte}"),
+        (_, 0) => format!("\x1b[{number}{final_byte}"),
+        _ => format!("\x1b[{number};{}{final_byte}", bits + 1),
     }
 }
 
@@ -497,6 +494,18 @@ fn parse_whole(seq: &str) -> (KeyCode, bool) {
     let (ev, len) = KeyboardParser::parse(seq.as_bytes()).expect("parse sequence");
     assert_eq!(len, seq.len(), "bytes consumed for {seq:?}");
     (ev.code, ev.is_press)
+}
+
+/// Caps Lock (64), Num Lock (128) and both do not change the key, with every combination of
+/// Shift, Alt, Ctrl and Super.
+fn assert_locks_ignored(number: u32, final_byte: char) {
+    for bits in 0..16 {
+        let unlocked = parse_whole(&csi(number, final_byte, bits));
+        for lock in [64, 128, 64 | 128] {
+            let seq = csi(number, final_byte, bits | lock);
+            assert_eq!(parse_whole(&seq), unlocked, "{seq:?}");
+        }
+    }
 }
 
 #[test]
@@ -515,14 +524,7 @@ fn test_lock_bits_do_not_change_arrows_home_and_end() {
         for (bits, code) in [0, 1, 4, 5].into_iter().zip(expected) {
             assert_eq!(parse_whole(&csi(1, final_byte, bits)), (code, true));
         }
-        // Every combination of Shift, Alt, Ctrl and Super
-        for bits in 0..16 {
-            let unlocked = parse_whole(&csi(1, final_byte, bits));
-            for lock in LOCKS {
-                let seq = csi(1, final_byte, bits | lock);
-                assert_eq!(parse_whole(&seq), unlocked, "{seq:?}");
-            }
-        }
+        assert_locks_ignored(1, final_byte);
     }
 }
 
@@ -545,13 +547,7 @@ fn test_lock_bits_do_not_change_tilde_keys() {
         }
     }
     for number in 1..=24 {
-        for bits in 0..16 {
-            let unlocked = parse_whole(&csi(number, '~', bits));
-            for lock in LOCKS {
-                let seq = csi(number, '~', bits | lock);
-                assert_eq!(parse_whole(&seq), unlocked, "{seq:?}");
-            }
-        }
+        assert_locks_ignored(number, '~');
     }
 }
 
@@ -572,11 +568,10 @@ fn test_keypad_keys_match_the_main_keys() {
     ] {
         for bits in 0..16 {
             let main = parse_whole(&csi(number, final_byte, bits));
-            for lock in [0].into_iter().chain(LOCKS) {
-                let seq = csi(keypad, 'u', bits | lock);
-                assert_eq!(parse_whole(&seq), main, "{seq:?}");
-            }
+            let seq = csi(keypad, 'u', bits);
+            assert_eq!(parse_whole(&seq), main, "{seq:?}");
         }
+        assert_locks_ignored(keypad, 'u');
     }
 
     assert_eq!(parse_whole("\x1b[57414u"), (KeyCode::Enter, true));
