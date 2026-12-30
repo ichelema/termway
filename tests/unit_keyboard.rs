@@ -508,6 +508,59 @@ fn assert_locks_ignored(number: u32, final_byte: char) {
     }
 }
 
+/// With Alt and/or Super the key is its evdev code with every active modifier.
+fn assert_alt_super_key(number: u32, final_byte: char, ev: u32) {
+    for bits in (0..16).filter(|bits| bits & (2 | 8) != 0) {
+        let code = KeyCode::ModKey {
+            ev,
+            shift: bits & 1 != 0,
+            ctrl: bits & 4 != 0,
+            alt: bits & 2 != 0,
+            logo: bits & 8 != 0,
+        };
+        let seq = csi(number, final_byte, bits);
+        assert_eq!(parse_whole(&seq), (code, true), "{seq:?}");
+    }
+}
+
+#[test]
+fn test_alt_super_keys_keep_their_evdev_code() {
+    for (final_byte, ev) in [
+        ('A', 103),
+        ('B', 108),
+        ('C', 106),
+        ('D', 105),
+        ('H', 102),
+        ('F', 107),
+        ('P', 59),
+        ('Q', 60),
+        ('R', 61),
+        ('S', 62),
+    ] {
+        assert_alt_super_key(1, final_byte, ev);
+    }
+    for (number, ev) in [
+        (1, 102),
+        (2, 110),
+        (3, 111),
+        (4, 107),
+        (5, 104),
+        (6, 109),
+        (7, 102),
+        (8, 107),
+        (15, 63),
+        (17, 64),
+        (18, 65),
+        (19, 66),
+        (20, 67),
+        (21, 68),
+        (23, 87),
+        (24, 88),
+    ] {
+        assert_alt_super_key(number, '~', ev);
+    }
+}
+
 #[test]
 fn test_lock_bits_do_not_change_arrows_home_and_end() {
     use KeyCode::*;
@@ -532,18 +585,20 @@ fn test_lock_bits_do_not_change_arrows_home_and_end() {
 fn test_lock_bits_do_not_change_tilde_keys() {
     use KeyCode::*;
 
-    // Expected codes: alone, Shift (1)
+    // Expected codes: alone, Shift (1), Ctrl (4), Ctrl+Shift (5)
     for (number, expected) in [
-        (1, [Home, ShiftHome]),
-        (3, [Delete, ShiftDelete]),
-        (4, [End, ShiftEnd]),
-        (5, [PageUp, ShiftPageUp]),
-        (6, [PageDown, ShiftPageDown]),
-        (23, [F11, F11]),
-        (24, [F12, F12]),
+        (1, [Home, ShiftHome, CtrlHome, CtrlShiftHome]),
+        (2, [Ignore, Ignore, Ignore, Ignore]),
+        (3, [Delete, ShiftDelete, Ignore, Ignore]),
+        (4, [End, ShiftEnd, CtrlEnd, CtrlShiftEnd]),
+        (5, [PageUp, ShiftPageUp, PageUp, Ignore]),
+        (6, [PageDown, ShiftPageDown, PageDown, Ignore]),
+        (23, [F11, F11, F11, F11]),
+        (24, [F12, F12, F12, F12]),
     ] {
-        for (bits, code) in [0, 1].into_iter().zip(expected) {
-            assert_eq!(parse_whole(&csi(number, '~', bits)), (code, true));
+        for (bits, code) in [0, 1, 4, 5].into_iter().zip(expected) {
+            let seq = csi(number, '~', bits);
+            assert_eq!(parse_whole(&seq), (code, true), "{seq:?}");
         }
     }
     for number in 1..=24 {
